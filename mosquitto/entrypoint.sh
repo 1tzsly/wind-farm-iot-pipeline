@@ -8,6 +8,8 @@ listener 1883
 persistence true
 persistence_location /mosquitto/data/
 max_queued_messages 100000
+autosave_interval 1
+autosave_on_changes true
 CONF
 
 if [ "${MQTT_ANONYMOUS:-false}" = "true" ]; then
