@@ -1,0 +1,67 @@
+# Pipeline IoT : MQTT -> Redis Streams -> MongoDB, avec 3 nœuds logiques.
+#
+#   docker compose up -d --build            infrastructure + nœud 1 + nœud 2
+#   docker compose up -d generator          données simulées (profil "demo")
+#   docker compose run --rm node3-queries   les 4 requêtes (profil "tools")
+#
+# Les ports sont publiés sur 127.0.0.1 uniquement (le broker est anonyme).
+
+x-pipeline-env: &pipeline-env
+  MQTT_HOST: mosquitto
+  REDIS_HOST: redis
+  MONGO_URI: mongodb://mongo:27017
+
+services:
+  # ---------------- Infrastructure ----------------
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports: ["127.0.0.1:1883:1883"]
+    volumes: ["./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro"]
+    restart: unless-stopped
+
+  redis:
+    image: redis:7
+    command: ["redis-server", "--appendonly", "yes"]   # persistance : les streams survivent à un redémarrage
+    ports: ["127.0.0.1:6379:6379"]
+    volumes: ["redis_data:/data"]
+    restart: unless-stopped
+
+  mongo:
+    image: mongo:7
+    ports: ["127.0.0.1:27017:27017"]
+    volumes: ["mongo_data:/data/db"]
+    restart: unless-stopped
+
+  # ---------------- Les 3 nœuds ----------------
+  node1-ingest:                                        # NŒUD 1 : réception MQTT + nettoyage -> Redis
+    build: .
+    command: ["python", "node1_ingest.py"]
+    environment: *pipeline-env
+    depends_on: [mosquitto, redis]
+    restart: unless-stopped
+
+  node2-store:                                         # NŒUD 2 : Redis -> MongoDB
+    build: .
+    command: ["python", "node2_store.py"]
+    environment: *pipeline-env
+    depends_on: [redis, mongo]
+    restart: unless-stopped
+
+  node3-queries:                                       # NŒUD 3 : requêtes KPI (à la demande)
+    build: .
+    command: ["python", "node3_queries.py"]
+    environment: *pipeline-env
+    depends_on: [mongo]
+    profiles: ["tools"]
+
+  # ---------------- Données simulées (optionnel) ----------------
+  generator:
+    build: .
+    command: ["python", "generator.py", "--interval", "0.2", "--sim-step-min", "15"]
+    environment: *pipeline-env
+    depends_on: [mosquitto]
+    profiles: ["demo"]
+
+volumes:
+  redis_data:
+  mongo_data:
