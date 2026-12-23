@@ -23,7 +23,7 @@ Academic project (NoSQL module, OFPPT/CMC). All data is synthetic.
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph Turbines
         T1[T101]
         T2[T102]
