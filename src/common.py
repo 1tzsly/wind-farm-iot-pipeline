@@ -1,6 +1,7 @@
 """Shared configuration, message cleaning and connection helpers."""
 import math
 import os
+import re
 import time
 from datetime import datetime, timezone
 
@@ -192,6 +193,14 @@ def connect_redis(retries=30, delay=2.0):
     raise SystemExit("Redis unreachable: check that the service is running.")
 
 
+def without_credentials(uri):
+    """MongoDB URI that is safe to log: every host and the database, without the user and
+    password. The options after "?" go too, since they can hold secrets as well
+    (tlsCertificateKeyFilePassword, AWS_SESSION_TOKEN)."""
+    # Not urlsplit: it ends the host part at "#", which pymongo accepts inside a password.
+    return re.sub(r"(?<=//)[^/@]*@", "", uri, count=1).partition("?")[0]
+
+
 def connect_mongo(retries=30, delay=2.0):
     """Return the readings collection (database MONGO_DB, collection MONGO_COLLECTION)."""
     from pymongo import MongoClient
@@ -200,7 +209,7 @@ def connect_mongo(retries=30, delay=2.0):
     for attempt in range(1, retries + 1):
         try:
             client.admin.command("ping")
-            log(f"[mongo] connected to {MONGO_URI} -> {MONGO_DB}.{MONGO_COLLECTION}")
+            log(f"[mongo] connected to {without_credentials(MONGO_URI)} -> {MONGO_DB}.{MONGO_COLLECTION}")
             return client[MONGO_DB][MONGO_COLLECTION]
         except PyMongoError:
             log(f"[mongo] unreachable (attempt {attempt}/{retries})...")

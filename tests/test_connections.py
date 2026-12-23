@@ -1,5 +1,6 @@
-"""Unit tests: connection options and startup retries. No service needed."""
+"""Unit tests: connection options, startup retries, logged addresses. No service needed."""
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pymongo
 import pytest
@@ -74,3 +75,21 @@ def test_mqtt_login_is_optional(monkeypatch, username, password):
     monkeypatch.setattr(c, "MQTT_PASSWORD", password)
     client = c.make_mqtt_client("test")
     assert client.username == username and client.password == password
+
+
+@pytest.mark.parametrize("uri, logged", [
+    ("mongodb://mongo:27017", "mongodb://mongo:27017"),
+    ("mongodb://user:secret@host:27017", "mongodb://host:27017"),
+    ("mongodb://user:secret@mongo:27017,mongo2:27017/?replicaSet=rs0", "mongodb://mongo:27017,mongo2:27017/"),
+    ("mongodb+srv://user:secret@cluster.example.com/farm", "mongodb+srv://cluster.example.com/farm"),
+    ("mongodb://user:p%40secret#1@host/farm", "mongodb://host/farm"),
+    ("mongodb://user:secret@host/?tlsCertificateKeyFilePassword=secret@/2", "mongodb://host/"),
+    ("mongodb://host?tlsCertificateKeyFile=/key.pem&tlsCertificateKeyFilePassword=secret", "mongodb://host"),
+])
+def test_mongo_credentials_are_not_logged(monkeypatch, capsys, uri, logged):
+    client = MagicMock()
+    monkeypatch.setattr(pymongo, "MongoClient", client)
+    monkeypatch.setattr(c, "MONGO_URI", uri)
+    c.connect_mongo()
+    assert client.call_args.args == (uri,)        # the connection itself keeps the credentials
+    assert capsys.readouterr().out == f"[mongo] connected to {logged} -> {c.MONGO_DB}.{c.MONGO_COLLECTION}\n"

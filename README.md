@@ -335,7 +335,7 @@ docker compose run --rm --build tests
 | [`tests/test_streams.py`](tests/test_streams.py) | Consumer group recovery, `XACK`, duplicates, Redis and MongoDB outages, dead consumers, unusable entries |
 | [`tests/test_kpi_pipelines.py`](tests/test_kpi_pipelines.py) | The four KPIs against hand-computed values, gaps, empty data, filters, index usage, TTL, command line |
 | [`tests/test_end_to_end.py`](tests/test_end_to_end.py) | The worked example of this README, from MQTT payload to KPI |
-| [`tests/test_connections.py`](tests/test_connections.py) | Startup retries, Sentinel addresses, MQTT login |
+| [`tests/test_connections.py`](tests/test_connections.py) | Startup retries, Sentinel addresses, MQTT login, MongoDB credentials kept out of the log |
 
 Integration tests use a throwaway database and their own stream prefix, so they never touch pipeline data.
 Without Docker: `pip install -r requirements-dev.txt`, then `ruff check .` and `pytest` (integration tests are
