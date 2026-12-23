@@ -105,9 +105,9 @@ def format_table(title, headers, rows):
     table = [[fmt(v) for v in row] for row in rows]
     widths = [max([len(h)] + [len(r[i]) for r in table]) for i, h in enumerate(headers)]
     lines = [f"\n=== {title} ===",
-             "  ".join(h.ljust(w) for h, w in zip(headers, widths)),
+             "  ".join(h.ljust(w) for h, w in zip(headers, widths, strict=True)),
              "  ".join("-" * w for w in widths)]
-    lines += ["  ".join(v.ljust(w) for v, w in zip(row, widths)) for row in table]
+    lines += ["  ".join(v.ljust(w) for v, w in zip(row, widths, strict=True)) for row in table]
     if not table:
         lines.append("(no result: is there data in MongoDB?)")
     return "\n".join(line.rstrip() for line in lines)

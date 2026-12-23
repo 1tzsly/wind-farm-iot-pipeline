@@ -1,0 +1,6 @@
+line-length = 120
+target-version = "py312"       # the Python version of the Docker images
+src = ["src", "tests"]         # so "import common" is sorted as project code
+
+[lint]
+select = ["E", "F", "W", "I", "B"]   # pycodestyle, pyflakes, import order, likely bugs
