@@ -130,7 +130,8 @@ def report(col, unit="hour", **filters):
     efficiency = [(d["_id"], d["efficiency"], d["readings"])
                   for d in col.aggregate(pipeline_efficiency(**filters))]
     daily = [(d["_id"]["turbine"], d["_id"]["day"], d["energy_kwh"], d["estimated_kwh"],
-              f"{d['known'] / d['readings']:.0%}", d["readings"])
+              f"{d['known'] / d['readings']:.0%}", d["readings"],
+              f"{d['energy_kwh'] / (d['known'] * c.MAX_KWH_PER_READING):.0%}" if d["known"] else "-")
              for d in col.aggregate(pipeline_daily_energy(**filters))]
     total = [(d["_id"], d["energy_kwh"], d["estimated_kwh"])
              for d in col.aggregate(pipeline_total_exported(**filters))]
@@ -140,7 +141,7 @@ def report(col, unit="hour", **filters):
         format_table("2. Production efficiency = power / wind (kW per m/s)",
                      ["turbine", "efficiency", "readings"], efficiency),
         format_table("3. Energy produced per turbine per day (kWh)",
-                     ["turbine", "day", "measured", "estimated", "coverage", "readings"], daily),
+                     ["turbine", "day", "measured", "estimated", "coverage", "readings", "capacity factor"], daily),
         format_table("4. Total exported energy (kWh)", ["turbine", "measured", "estimated"], total),
     ]
     if total:

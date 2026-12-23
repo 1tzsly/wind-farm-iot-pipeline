@@ -26,6 +26,9 @@ MONGO_DB = os.getenv("MONGO_DB", "wind_farm")
 MONGO_COLLECTION = os.getenv("MONGO_COLLECTION", "readings")
 RETENTION_DAYS = int(os.getenv("RETENTION_DAYS", "90"))     # 0 = keep readings forever
 
+# 2,000 kW rated power x 0.25 h: the most one 15-minute reading can produce
+MAX_KWH_PER_READING = 500
+
 # ---------------------------------------------------------------------------
 # Data distribution: ONE Redis stream per turbine (partition key = turbine_id)
 # ---------------------------------------------------------------------------
