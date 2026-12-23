@@ -7,6 +7,7 @@
 null values (missing data) are ignored by $avg and $sum.
 """
 import argparse
+from datetime import datetime
 
 import common as c
 
@@ -148,12 +149,20 @@ def report(col, unit="hour", **filters):
     return "\n".join(out)
 
 
+def date_argument(text):
+    """A --since/--until date. A typo is an error here: parse_ts would silently use the current time."""
+    try:
+        return c.parse_ts(datetime.fromisoformat(text.replace("Z", "+00:00")))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a date, expected e.g. 2027-01-01") from None
+
+
 def main():
     parser = argparse.ArgumentParser(description="Wind farm KPIs (MongoDB)")
     parser.add_argument("--unit", choices=["hour", "day"], default="hour", help="time unit of KPI 1")
     parser.add_argument("--turbine", choices=c.TURBINES, help="only this turbine")
-    parser.add_argument("--since", type=c.parse_ts, help="from this date (included), e.g. 2027-01-01")
-    parser.add_argument("--until", type=c.parse_ts, help="up to this date (excluded)")
+    parser.add_argument("--since", type=date_argument, help="from this date (included), e.g. 2027-01-01")
+    parser.add_argument("--until", type=date_argument, help="up to this date (excluded)")
     parser.add_argument("--last", type=int, default=0, help="also print the N latest readings per turbine")
     args = parser.parse_args()
 

@@ -210,14 +210,15 @@ def connect_mongo(retries=30, delay=2.0):
 
 def ensure_indexes(col, retention_days=None):
     """Compound index for per-turbine and date-range queries, plus an optional TTL index
-    that deletes readings `retention_days` after they were received (idempotent)."""
+    that deletes readings `retention_days` after they were received (idempotent).
+    0 days removes a TTL index left by an earlier setting, otherwise data would still expire."""
     col.create_index([(FIELDS["turbine"], 1), ("ts", -1)])
     days = RETENTION_DAYS if retention_days is None else retention_days
-    if days > 0:
-        seconds = days * 86400
-        existing = col.index_information().get("received_at_1")
-        if existing and existing.get("expireAfterSeconds") != seconds:
-            col.drop_index("received_at_1")
+    seconds = days * 86400 if days > 0 else None
+    existing = col.index_information().get("received_at_1")
+    if existing and existing.get("expireAfterSeconds") != seconds:
+        col.drop_index("received_at_1")
+    if seconds:
         col.create_index("received_at", expireAfterSeconds=seconds)
 
 

@@ -6,13 +6,14 @@ from datetime import timezone
 
 import redis
 from bson.errors import InvalidDocument
-from pymongo.errors import DuplicateKeyError, PyMongoError
+from pymongo.errors import DuplicateKeyError, OperationFailure, PyMongoError
 
 import common as c
 
 UNREADABLE = c.parse_ts(0).replace(year=1, tzinfo=timezone.utc)
 CONSUMER = os.getenv("CONSUMER_NAME", "node2")
 CLAIM_IDLE_MS = 60_000      # a message left unacknowledged this long belongs to a dead consumer
+NESTED_TOO_DEEP = 15        # MongoDB error code "Overflow": this document can never be stored
 STATS = {"stored": 0, "duplicates": 0, "rejected": 0}
 
 
@@ -38,7 +39,7 @@ def to_document(stream, msg_id, fields):
 def reject(r, stream, msg_id, error):
     """An entry that can never be stored is acknowledged so it does not block the stream."""
     STATS["rejected"] += 1
-    c.log(f"[node2] entry rejected {stream} {msg_id}: {error!r}")
+    c.log(f"[node2] entry rejected {stream} {msg_id}: {error!r:.300}")
     r.xack(stream, c.GROUP, msg_id)
     return False
 
@@ -55,7 +56,11 @@ def store_entry(col, r, stream, msg_id, fields):
         STATS["stored"] += 1
     except DuplicateKeyError:
         STATS["duplicates"] += 1
-    except (InvalidDocument, OverflowError) as error:  # not representable in BSON
+    except (InvalidDocument, OverflowError, UnicodeEncodeError) as error:  # not representable in BSON
+        return reject(r, stream, msg_id, error)
+    except OperationFailure as error:
+        if error.code != NESTED_TOO_DEEP:        # permissions, full disk...: the entry itself is fine
+            raise
         return reject(r, stream, msg_id, error)
     r.xack(stream, c.GROUP, msg_id)
     return True

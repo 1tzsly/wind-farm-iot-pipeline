@@ -25,23 +25,21 @@ def reset_stats():
         stats.update(dict.fromkeys(stats, 0))
 
 
-@pytest.fixture
-def r(monkeypatch):
+# Session scope: a service that is down is waited for once, not once per test.
+@pytest.fixture(scope="session")
+def redis_server():
     import redis
     client = redis.Redis.from_url(REDIS_URL, decode_responses=True, socket_connect_timeout=2)
     try:
         client.ping()
     except redis.exceptions.RedisError as error:
         unavailable("Redis", error)
-    prefix = f"test-{uuid.uuid4().hex[:8]}:"
-    monkeypatch.setattr(c, "STREAM_PREFIX", prefix)
     yield client
-    for key in client.scan_iter(prefix + "*"):
-        client.delete(key)
+    client.close()
 
 
-@pytest.fixture
-def col():
+@pytest.fixture(scope="session")
+def mongo_server():
     from pymongo import MongoClient
     from pymongo.errors import PyMongoError
     client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=2000)
@@ -49,7 +47,21 @@ def col():
         client.admin.command("ping")
     except PyMongoError as error:
         unavailable("MongoDB", error)
-    name = f"wind_farm_test_{uuid.uuid4().hex[:8]}"
-    yield client[name]["readings"]
-    client.drop_database(name)
+    yield client
     client.close()
+
+
+@pytest.fixture
+def r(redis_server, monkeypatch):
+    prefix = f"test-{uuid.uuid4().hex[:8]}:"
+    monkeypatch.setattr(c, "STREAM_PREFIX", prefix)
+    yield redis_server
+    for key in redis_server.scan_iter(prefix + "*"):
+        redis_server.delete(key)
+
+
+@pytest.fixture
+def col(mongo_server):
+    name = f"wind_farm_test_{uuid.uuid4().hex[:8]}"
+    yield mongo_server[name]["readings"]
+    mongo_server.drop_database(name)
