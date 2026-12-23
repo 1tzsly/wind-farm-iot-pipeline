@@ -32,7 +32,7 @@ def kpis():
     columns = st.columns(3)
     columns[0].metric("Readings stored", f"{collection().count_documents({}):,}")
     columns[1].metric("Exported energy, measured", f"{total.energy_kwh.sum() / 1000:,.1f} MWh")
-    columns[2].metric("Estimated, gaps filled", f"{total.estimated_kwh.sum() / 1000:,.1f} MWh")
+    columns[2].metric("Estimated, missing power filled", f"{total.estimated_kwh.sum() / 1000:,.1f} MWh")
 
     st.subheader("Average wind speed per hour (m/s), last 48 hours")
     st.line_chart(wind.pivot(index="period", columns="turbine", values="avg_wind").tail(48))

@@ -21,7 +21,7 @@ Academic project (NoSQL module, OFPPT/CMC). All data is synthetic.
 - **Survives outages:** turbines publish with MQTT QoS 1, the broker queues for node 1 (persistent session), and each hop acknowledges only after the next one has the data.
 - **High availability:** an optional Redis Sentinel and MongoDB replica set stack fails over automatically.
 - **No duplicates:** one document per turbine and instant, so redelivered or replayed messages are ignored.
-- **Honest KPIs:** unknown values stay `null`; energy is reported as measured, plus an estimate that fills the gaps.
+- **Honest KPIs:** unknown values stay `null`; energy is reported as measured, plus an estimate that fills in readings with no power value.
 - **Operated like a service:** broker logins with per-topic permissions, health checks, data expiry, a live dashboard and CI.
 
 ## Architecture
@@ -228,6 +228,10 @@ through the whole pipeline and checks every number.
 | T101 | 60 | 3 | (200/5 + 1000/10 + 240/6) / 3 |
 | T102 | 90 | 1 | 720/8 |
 
+The report of KPI 3 also shows the **capacity factor**: measured energy ÷ (known readings × 500 kWh), where 500 kWh
+is the most a 2,000 kW turbine can produce in 15 minutes. It tells how close a turbine ran to its rated power, and
+shows `-` for a day without any known reading.
+
 ### KPI 3: energy produced per turbine and day
 
 ```js
@@ -243,15 +247,16 @@ through the whole pipeline and checks every number.
 
 1. `$group` makes one group per turbine and UTC day: the measured total, the average of the known readings, and how
    many of the readings are known.
-2. `$set` estimates the full day as that average times all readings, so each gap counts as an average reading.
-   `$ifNull` covers a day without any known value.
+2. `$set` multiplies that average by the number of stored readings, so only a reading without a power value is
+   estimated, as an average one. A reading that never arrived is not estimated: it lowers the coverage, which is
+   the known readings ÷ the 96 expected in a day. `$ifNull` covers a day without any known value.
 3. `$sort` orders by turbine and day.
 
-| turbine | day | energy_kwh | known / readings | estimated_kwh | |
+| turbine | day | energy_kwh | known / expected | estimated_kwh | |
 |---|---|---|---|---|---|
-| T101 | 2026-06-01 | 300 | 3 / 4 (75% coverage) | 400 | average 100 × 4 readings |
-| T101 | 2026-06-02 | 60 | 1 / 1 | 60 | |
-| T102 | 2026-06-01 | 180 | 1 / 1 | 180 | |
+| T101 | 2026-06-01 | 300 | 3 / 96 (3% coverage) | 400 | average 100 × 4 readings |
+| T101 | 2026-06-02 | 60 | 1 / 96 (1% coverage) | 60 | |
+| T102 | 2026-06-01 | 180 | 1 / 96 (1% coverage) | 180 | |
 
 ### KPI 4: total exported energy
 
