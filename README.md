@@ -4,7 +4,9 @@ A containerised streaming pipeline for a 3-turbine wind farm. Simulated turbines
 an ingestion service cleans it into **Redis Streams**, a storage service persists it to **MongoDB** through a
 **consumer group**, and aggregation pipelines compute four production KPIs.
 
-`Python` · `MQTT (Mosquitto)` · `Redis Streams` · `MongoDB` · `Docker Compose` · `pytest`
+[![CI](https://github.com/1tzsly/wind-farm-nosql-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/1tzsly/wind-farm-nosql-pipeline/actions/workflows/ci.yml)
+
+`Python` · `MQTT (Mosquitto)` · `Redis Streams + Sentinel` · `MongoDB replica set` · `Streamlit` · `Docker Compose` · `pytest`
 
 ```bash
 docker compose up --build
@@ -12,13 +14,15 @@ docker compose up --build
 
 Academic project (NoSQL module, OFPPT/CMC). All data is synthetic.
 
+![Live KPI dashboard](docs/images/dashboard.png)
+
 ## Highlights
 
-- **No data loss when storage goes down:** messages wait in Redis and are acknowledged (`XACK`) only after MongoDB has the write.
-- **Idempotent writes:** the Redis entry id is part of the MongoDB `_id`, so a replayed message cannot be stored twice.
-- **Self-healing consumer:** recreates missing streams and groups (`MKSTREAM`), retries with backoff, and reclaims messages left by a dead consumer (`XAUTOCLAIM`).
-- **Clean data:** nested JSON is flattened; `null`, `NaN`, `Infinity` and unreadable values become `null`, while `0` stays `0`.
-- **Tested:** unit tests for cleaning, integration tests on real Redis and MongoDB with hand-checked KPI values.
+- **Survives outages:** turbines publish with MQTT QoS 1, the broker queues for node 1 (persistent session), and each hop acknowledges only after the next one has the data.
+- **High availability:** an optional Redis Sentinel and MongoDB replica set stack fails over automatically.
+- **No duplicates:** one document per turbine and instant, so redelivered or replayed messages are ignored.
+- **Honest KPIs:** unknown values stay `null`; energy is reported as measured, plus an estimate that fills the gaps.
+- **Operated like a service:** broker logins with per-topic permissions, health checks, data expiry, a live dashboard and CI.
 
 ## Architecture
 
@@ -36,6 +40,7 @@ flowchart TB
     N2 -- insert --> M[("MongoDB<br/>wind_farm.readings")]
     N2 -. "XACK after the write" .-> R
     M --> N3["Node 3: KPI queries<br/>aggregation pipelines"]
+    M --> D["Dashboard<br/>Streamlit"]
 ```
 
 | Node | File | Responsibility |
@@ -57,8 +62,8 @@ cd wind-farm-nosql-pipeline
 docker compose up --build
 ```
 
-That starts the broker, both databases, nodes 1 and 2, and the turbine simulator (one simulated day every 20 s).
-Then, in a second terminal:
+That starts the broker, both databases, nodes 1 and 2, the turbine simulator (one simulated day every 20 s) and the
+dashboard on <http://localhost:8501>. Then, in a second terminal:
 
 ```bash
 docker compose run --rm node3-queries                              # KPI 1 per hour
@@ -66,6 +71,15 @@ docker compose run --rm node3-queries python node3_queries.py --unit day
 docker compose run --rm --build tests                              # test suite
 docker compose down                                                # add -v to erase the data
 ```
+
+<details>
+<summary><b>Configuration</b></summary>
+
+The broker requires a login. The defaults are local demo passwords; copy [`.env.example`](.env.example) to `.env`
+to change them. `MQTT_ANONYMOUS=true` accepts publishers that cannot log in (for example external course scripts),
+and `RETENTION_DAYS` sets how long readings are kept (90 by default, 0 = forever).
+
+</details>
 
 <details>
 <summary><b>Troubleshooting</b></summary>
@@ -95,13 +109,13 @@ measurements are nested:
 
 **3. MongoDB document** after node 2: one document per reading, with a real date `ts` and a deterministic `_id`.
 
-![Documents in MongoDB Compass](docs/images/mongodb-documents.png)
+![Stored document and indexes](docs/images/mongodb-document.svg)
 
 | Field | Meaning |
 |---|---|
 | `wind_speed` | m/s |
 | `power_kw` | kW, can be negative (idle turbine or anomaly) |
-| `energy_kwh` | energy of this 15-minute reading (power × 0.25 h), not a cumulative meter |
+| `energy_kwh` | energy of this 15-minute reading (power × 0.25 h), not a cumulative meter; `null` when power is unknown |
 | `ts` | timestamp as a date; source times have no timezone and are treated as UTC |
 
 ## KPIs and aggregation pipelines
@@ -132,15 +146,24 @@ Full code: [`src/node3_queries.py`](src/node3_queries.py), also available for `m
 ```js
 [ { $group: { _id: { turbine: "$turbine_id",
                      day: { $dateToString: { format: "%Y-%m-%d", date: "$ts" } } },
-              energy_kwh: { $sum: "$energy_kwh" }, readings: { $sum: 1 } } },
+              energy_kwh: { $sum: "$energy_kwh" },       // measured
+              average: { $avg: "$energy_kwh" }, readings: { $sum: 1 } } },
+  { $set: { estimated_kwh: { $multiply: [{ $ifNull: ["$average", 0] }, "$readings"] } } },
   { $sort: { "_id.turbine": 1, "_id.day": 1 } } ]
 ```
 
+The source reports 0 kWh when power is missing. The pipeline stores `null` instead, then estimates each missing
+reading as that turbine's average for the day. `coverage` in the output shows how much was actually measured.
+
 ### KPI 4: total exported energy
 
+The KPI 3 daily groups, regrouped by turbine:
+
 ```js
-[ { $group: { _id: "$turbine_id", energy_kwh: { $sum: "$energy_kwh" } } },
-  { $sort: { _id: 1 } } ]      // the farm total is the sum of these rows
+[ /* KPI 3 $group and $set */
+  { $group: { _id: "$_id.turbine", energy_kwh: { $sum: "$energy_kwh" },
+              estimated_kwh: { $sum: "$estimated_kwh" } } },
+  { $sort: { _id: 1 } } ]
 ```
 
 ### Indexing
@@ -152,9 +175,8 @@ those filters, and the tests check with `explain` that the filtered pipelines us
 docker compose run --rm node3-queries python node3_queries.py --turbine T101 --since 2027-01-01 --until 2027-01-03
 ```
 
-Without a filter a KPI reads the whole history, so the index does not speed it up.
-
-![Compound index in MongoDB Compass](docs/images/mongodb-index.png)
+Without a filter a KPI reads the whole history, so the index does not speed it up. A second, TTL index on
+`received_at` expires old readings.
 
 ## Results
 
@@ -166,13 +188,33 @@ Output from one run of the pipeline:
 
 ## Fault tolerance
 
-Stop the storage node while turbines keep publishing, then start it again:
+| Failure | What protects the data |
+|---|---|
+| Node 1 down | The broker queues QoS 1 messages for its persistent session, on disk |
+| Redis down | Node 1 holds the message and does not acknowledge it until `XADD` succeeds |
+| Node 2 or MongoDB down | Entries stay in the stream until `XACK` |
+| Redelivery | The `_id` (turbine + timestamp) makes the write idempotent |
 
-![Stopping and restarting node 2](docs/images/fault-tolerance.svg)
+A real run: 300 readings published while ingestion is down, then 150 while Redis is down.
+
+![Outage test](docs/images/fault-tolerance.svg)
 
 The consumer group keeps track of what has been processed:
 
 ![Redis consumer group state](docs/images/redis-group.svg)
+
+## High availability
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.ha.yml up --build
+```
+
+This adds two MongoDB members (replica set `rs0`, majority writes), a Redis replica and three Sentinels. Killing
+both primaries while the turbines publish:
+
+![Failover test](docs/images/failover.svg)
+
+Everything runs on one machine, so this shows failover, not protection against losing that machine.
 
 ## Tests
 
@@ -183,12 +225,12 @@ docker compose run --rm --build tests
 | File | Covers |
 |---|---|
 | [`tests/test_cleaning.py`](tests/test_cleaning.py) | Flattening, missing and invalid values, timestamp formats, rejected messages |
-| [`tests/test_streams.py`](tests/test_streams.py) | Consumer groups, `XACK`, duplicates, MongoDB outage, dead consumer, unusable entries |
-| [`tests/test_kpi_pipelines.py`](tests/test_kpi_pipelines.py) | The four KPIs against hand-computed values, date filters, index usage |
+| [`tests/test_streams.py`](tests/test_streams.py) | Consumer groups, `XACK`, duplicates, Redis and MongoDB outages, dead consumer, unusable entries |
+| [`tests/test_kpi_pipelines.py`](tests/test_kpi_pipelines.py) | The four KPIs against hand-computed values, gap estimates, date filters, index usage, TTL |
 
 Integration tests use a throwaway database and their own stream prefix, so they never touch pipeline data.
 Without Docker: `pip install -r requirements-dev.txt` then `pytest` (integration tests are skipped when Redis
-and MongoDB are not reachable).
+and MongoDB are not reachable). GitHub Actions runs the suite and an end-to-end smoke test on every push.
 
 ## Design decisions
 
@@ -196,22 +238,22 @@ and MongoDB are not reachable).
   supports consumer groups and acknowledgements.
 - **MongoDB for storage.** Readings are already JSON, the schema can evolve, and the aggregation framework covers
   all four KPIs.
+- **A regular collection, not a time-series one.** MongoDB time-series collections do not enforce unique ids, which
+  would give up duplicate protection.
+- **Streamlit for the dashboard.** It reuses the KPI pipelines directly; Grafana's MongoDB data source is a paid plugin.
 - **Redis as a buffer, not an archive.** Streams are capped at about 100,000 entries each (`STREAM_MAXLEN`);
   an outage long enough to exceed that loses the oldest messages.
 
-## Limitations and next steps
+## Scope
 
-- MQTT uses QoS 0 and an anonymous broker (bound to `127.0.0.1`): messages sent while node 1 is down are lost.
-  Next step: QoS 1, persistent sessions and authentication.
-- Single Redis and MongoDB instances, without replication or sharding.
-- The source sets energy to 0 when power is missing, so KPI 3 and 4 slightly underestimate.
-- Restarting the simulator replays the same simulated dates, which adds readings to those days.
-  Run `docker compose down -v` for a clean demo.
-- Ideas: a MongoDB time-series collection, TTL expiry, a Grafana dashboard, CI with GitHub Actions.
+Built as a local demo. A production deployment would add TLS on the broker, passwords on Redis and MongoDB (their
+ports are bound to `127.0.0.1` only), members spread across machines, and MongoDB sharding once the data outgrows
+one server. Redis replication is asynchronous, so a primary that dies can take its last writes with it.
 
 ## Running without Docker
 
-Install Mosquitto, Redis (on Windows: Memurai, WSL2 or Docker) and MongoDB, then:
+Install Mosquitto, Redis (on Windows: Memurai, WSL2 or Docker) and MongoDB. Set `MQTT_USERNAME` and
+`MQTT_PASSWORD` if your broker requires them, then:
 
 ```bash
 python -m venv .venv
@@ -228,7 +270,9 @@ python node3_queries.py         # terminal 4
 
 ```text
 src/            common.py, generator.py, node1_ingest.py, node2_store.py, node3_queries.py
+dashboard/      Streamlit app
+mosquitto/      broker setup script
 tests/          unit and integration tests
 docs/           mongosh queries and README images
-docker-compose.yml, Dockerfile, mosquitto.conf
+docker-compose.yml, docker-compose.ha.yml, Dockerfile
 ```

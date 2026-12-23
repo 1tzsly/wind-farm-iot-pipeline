@@ -11,6 +11,15 @@ COPY src/ src/
 COPY tests/ tests/
 CMD ["pytest", "-p", "no:cacheprovider"]
 
+FROM base AS dashboard
+COPY requirements-dashboard.txt .
+RUN pip install --no-cache-dir -r requirements-dashboard.txt
+COPY src/ .
+COPY dashboard/app.py .
+USER nobody
+ENV HOME=/tmp
+CMD ["streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.headless=true", "--browser.gatherUsageStats=false", "--browser.serverAddress=localhost", "--client.toolbarMode=minimal"]
+
 FROM base AS app
 COPY src/ .
 USER nobody

@@ -1,25 +1,34 @@
 # IoT pipeline: MQTT -> Redis Streams -> MongoDB
 #
 #   docker compose up --build                  everything, including the turbine simulator
+#   http://localhost:8501                      live KPI dashboard
 #   docker compose run --rm node3-queries      print the four KPIs
 #   docker compose run --rm --build tests      unit + integration tests
 #
-# Ports are published on 127.0.0.1 only (the broker is anonymous). If a port is already
-# taken (for example by a local Mosquitto service), override it: MQTT_HOST_PORT=18830.
+# High availability (replicated Redis and MongoDB): add -f docker-compose.ha.yml
+# Passwords below are local demo defaults: override them in a .env file (see .env.example).
+# Ports are published on 127.0.0.1 only. If one is taken, override it: MQTT_HOST_PORT=18830.
 
-x-pipeline-env: &pipeline-env
-  MQTT_HOST: mosquitto
+x-store-env: &store-env
   REDIS_HOST: redis
   MONGO_URI: mongodb://mongo:27017
+  RETENTION_DAYS: ${RETENTION_DAYS:-90}
 
 services:
   # ---------------- Infrastructure ----------------
   mosquitto:
     image: eclipse-mosquitto:2
+    entrypoint: ["sh", "/entrypoint.sh"]
+    environment:
+      MQTT_ANONYMOUS: ${MQTT_ANONYMOUS:-false}     # true for publishers that cannot log in
+      MQTT_TURBINE_PASSWORD: ${MQTT_TURBINE_PASSWORD:-turbine-local-demo}
+      MQTT_INGEST_PASSWORD: ${MQTT_INGEST_PASSWORD:-ingest-local-demo}
     ports: ["127.0.0.1:${MQTT_HOST_PORT:-1883}:1883"]
-    volumes: ["./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro"]
+    volumes:
+      - ./mosquitto/entrypoint.sh:/entrypoint.sh:ro
+      - mqtt_data:/mosquitto/data                  # queued messages survive a restart
     healthcheck:
-      test: ["CMD-SHELL", "mosquitto_sub -t '$$SYS/broker/version' -C 1 -W 3"]
+      test: ["CMD-SHELL", "mosquitto_sub -u ingest -P \"$$MQTT_INGEST_PASSWORD\" -t '$$SYS/broker/version' -C 1 -W 3"]
       interval: 5s
       retries: 10
     restart: unless-stopped
@@ -50,7 +59,11 @@ services:
   node1-ingest:                          # NODE 1: MQTT -> cleaning -> Redis
     build: .
     command: ["python", "node1_ingest.py"]
-    environment: *pipeline-env
+    environment:
+      <<: *store-env
+      MQTT_HOST: mosquitto
+      MQTT_USERNAME: ingest
+      MQTT_PASSWORD: ${MQTT_INGEST_PASSWORD:-ingest-local-demo}
     depends_on:
       mosquitto: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -59,7 +72,7 @@ services:
   node2-store:                           # NODE 2: Redis -> MongoDB
     build: .
     command: ["python", "node2_store.py"]
-    environment: *pipeline-env
+    environment: *store-env
     depends_on:
       redis: {condition: service_healthy}
       mongo: {condition: service_healthy}
@@ -68,16 +81,27 @@ services:
   node3-queries:                         # NODE 3: KPI queries (on demand)
     build: .
     command: ["python", "node3_queries.py"]
-    environment: *pipeline-env
+    environment: *store-env
     depends_on:
       mongo: {condition: service_healthy}
     profiles: ["tools"]
+
+  dashboard:                             # the same KPI pipelines, in a browser
+    build: {context: ., target: dashboard}
+    environment: *store-env
+    ports: ["127.0.0.1:${DASHBOARD_HOST_PORT:-8501}:8501"]
+    depends_on:
+      mongo: {condition: service_healthy}
+    restart: unless-stopped
 
   # ---------------- Simulated turbines ----------------
   generator:
     build: .
     command: ["python", "generator.py", "--interval", "0.2", "--sim-step-min", "15"]
-    environment: *pipeline-env
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_USERNAME: turbine
+      MQTT_PASSWORD: ${MQTT_TURBINE_PASSWORD:-turbine-local-demo}
     depends_on:
       node1-ingest: {condition: service_started}
       mosquitto: {condition: service_healthy}
@@ -96,5 +120,6 @@ services:
     profiles: ["tools"]
 
 volumes:
+  mqtt_data:
   redis_data:
   mongo_data:

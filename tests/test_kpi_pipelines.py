@@ -22,7 +22,7 @@ def data(col):
     col.insert_many([
         reading("T101", at(1, 0), 4.0, 100.0, 25.0),
         reading("T101", at(1, 0), 6.0, 300.0, 75.0),
-        reading("T101", at(1, 1), None, None, 0.0),     # missing data
+        reading("T101", at(1, 1), None, None, None),    # missing data
         reading("T101", at(2, 0), 0.0, 0.0, 0.0),       # calm: no division by zero
         reading("T101", at(2, 0), 8.0, -10.0, 0.0),     # negative power anomaly
         reading("T102", at(1, 0), 10.0, 1000.0, 250.0),
@@ -65,6 +65,20 @@ def test_kpi3_daily_energy(data):
                       ("T102", "2027-01-01"): 250.0}
 
 
+def test_missing_power_is_estimated_from_the_day_average(data):
+    days = {(d["_id"]["turbine"], d["_id"]["day"]): d for d in rows(data, q.pipeline_daily_energy())}
+    first = days[("T101", "2027-01-01")]                     # 25, 75, unknown
+    assert (first["energy_kwh"], first["estimated_kwh"], first["known"], first["readings"]) == (100.0, 150.0, 2, 3)
+    totals = {d["_id"]: d["estimated_kwh"] for d in rows(data, q.pipeline_total_exported())}
+    assert totals == {"T101": 150.0, "T102": 500.0}
+
+
+def test_ttl_index_is_created_and_updated(col):
+    c.ensure_indexes(col, retention_days=30)
+    c.ensure_indexes(col, retention_days=7)
+    assert col.index_information()["received_at_1"]["expireAfterSeconds"] == 7 * 86400
+
+
 def test_kpi4_total_exported(data):
     result = {d["_id"]: d["energy_kwh"] for d in rows(data, q.pipeline_total_exported())}
     assert result == {"T101": 100.0, "T102": 250.0}
@@ -88,5 +102,5 @@ def test_report_on_empty_collection(col):
 
 
 def test_report_and_quality_text(data):
-    assert "FARM TOTAL: 350.00 kWh" in q.report(data)
+    assert "FARM TOTAL: 350.00 kWh measured" in q.report(data)
     assert "missing wind speed (null): 2" in q.quality_report(data)

@@ -58,21 +58,33 @@ def pipeline_efficiency(**filters):
     ]
 
 
-def pipeline_daily_energy(**filters):
-    """KPI 3 - energy produced per day and per turbine (sum of each reading's kWh)."""
+def _energy_per_day():
+    """Group by turbine and day. A reading with unknown power has energy null: the estimate
+    gives it the day's average, while `energy_kwh` stays strictly what was measured."""
     day = {"$dateToString": {"format": "%Y-%m-%d", "date": "$ts"}}
-    return match_stage(**filters) + [
+    return [
         {"$group": {"_id": {"turbine": ref("turbine"), "day": day},
                     "energy_kwh": {"$sum": ref("energy")},
+                    "average": {"$avg": ref("energy")},
+                    "known": {"$sum": {"$cond": [{"$isNumber": ref("energy")}, 1, 0]}},
                     "readings": {"$sum": 1}}},
+        {"$set": {"estimated_kwh": {"$multiply": [{"$ifNull": ["$average", 0]}, "$readings"]}}},
+    ]
+
+
+def pipeline_daily_energy(**filters):
+    """KPI 3 - energy produced per day and per turbine: measured, estimated and coverage."""
+    return match_stage(**filters) + _energy_per_day() + [
         {"$sort": {"_id.turbine": 1, "_id.day": 1}},
     ]
 
 
 def pipeline_total_exported(**filters):
     """KPI 4 - total exported energy, per turbine (the farm total is their sum)."""
-    return match_stage(**filters) + [
-        {"$group": {"_id": ref("turbine"), "energy_kwh": {"$sum": ref("energy")}}},
+    return match_stage(**filters) + _energy_per_day() + [
+        {"$group": {"_id": "$_id.turbine",
+                    "energy_kwh": {"$sum": "$energy_kwh"},
+                    "estimated_kwh": {"$sum": "$estimated_kwh"}}},
         {"$sort": {"_id": 1}},
     ]
 
@@ -116,20 +128,23 @@ def report(col, unit="hour", **filters):
             for d in col.aggregate(pipeline_avg_wind(unit, **filters))]
     efficiency = [(d["_id"], d["efficiency"], d["readings"])
                   for d in col.aggregate(pipeline_efficiency(**filters))]
-    daily = [(d["_id"]["turbine"], d["_id"]["day"], d["energy_kwh"], d["readings"])
+    daily = [(d["_id"]["turbine"], d["_id"]["day"], d["energy_kwh"], d["estimated_kwh"],
+              f"{d['known'] / d['readings']:.0%}", d["readings"])
              for d in col.aggregate(pipeline_daily_energy(**filters))]
-    total = [(d["_id"], d["energy_kwh"]) for d in col.aggregate(pipeline_total_exported(**filters))]
+    total = [(d["_id"], d["energy_kwh"], d["estimated_kwh"])
+             for d in col.aggregate(pipeline_total_exported(**filters))]
     out = [
         format_table(f"1. Average wind speed (m/s) per turbine per {unit}",
                      ["turbine", unit, "avg wind", "readings"], wind),
         format_table("2. Production efficiency = power / wind (kW per m/s)",
                      ["turbine", "efficiency", "readings"], efficiency),
         format_table("3. Energy produced per turbine per day (kWh)",
-                     ["turbine", "day", "energy kWh", "readings"], daily),
-        format_table("4. Total exported energy (kWh)", ["turbine", "energy kWh"], total),
+                     ["turbine", "day", "measured", "estimated", "coverage", "readings"], daily),
+        format_table("4. Total exported energy (kWh)", ["turbine", "measured", "estimated"], total),
     ]
     if total:
-        out.append(f"FARM TOTAL: {sum(v for _, v in total):,.2f} kWh")
+        out.append(f"FARM TOTAL: {sum(v for _, v, _ in total):,.2f} kWh measured, "
+                   f"{sum(v for _, _, v in total):,.2f} kWh estimated")
     return "\n".join(out)
 
 

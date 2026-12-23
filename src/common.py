@@ -11,13 +11,19 @@ MQTT_HOST = os.getenv("MQTT_HOST", "localhost")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 TOPIC_PREFIX = "wind/turbine/data/"          # + T101, T102, T103
 MQTT_TOPIC = os.getenv("MQTT_TOPIC", TOPIC_PREFIX + "#")
+MQTT_USERNAME = os.getenv("MQTT_USERNAME")
+MQTT_PASSWORD = os.getenv("MQTT_PASSWORD")
 
 REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
 REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
+# "host:port,host:port": when set, the current Redis primary is found through Sentinel
+REDIS_SENTINELS = os.getenv("REDIS_SENTINELS", "")
+REDIS_SENTINEL_MASTER = os.getenv("REDIS_SENTINEL_MASTER", "wind")
 
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
 MONGO_DB = os.getenv("MONGO_DB", "wind_farm")
 MONGO_COLLECTION = os.getenv("MONGO_COLLECTION", "readings")
+RETENTION_DAYS = int(os.getenv("RETENTION_DAYS", "90"))     # 0 = keep readings forever
 
 # ---------------------------------------------------------------------------
 # Data distribution: ONE Redis stream per turbine (partition key = turbine_id)
@@ -151,22 +157,36 @@ def log(message):
     print(message, flush=True)
 
 
-def connect_redis(retries=30, delay=2.0):
+def redis_client():
     import redis
     from redis.backoff import ExponentialBackoff
     from redis.retry import Retry
-    client = redis.Redis(
-        host=REDIS_HOST, port=REDIS_PORT, decode_responses=True,
-        # short network blips are retried inside each command, with exponential backoff
-        retry=Retry(ExponentialBackoff(cap=2, base=0.1), 5),
+    options = dict(
+        decode_responses=True, socket_connect_timeout=2,
+        socket_timeout=10,                      # longer than the 5 s blocking read
+        # ONE quick retry per command: the node loops retry after that. More retries here
+        # multiply with the connect retries and delay a Sentinel failover by minutes.
+        retry=Retry(ExponentialBackoff(cap=1, base=0.1), 1),
         retry_on_error=[redis.exceptions.ConnectionError, redis.exceptions.TimeoutError],
     )
+    if REDIS_SENTINELS:
+        from redis.sentinel import Sentinel
+        nodes = [(host, int(port)) for host, port in
+                 (item.strip().rsplit(":", 1) for item in REDIS_SENTINELS.split(","))]
+        return Sentinel(nodes, socket_timeout=3).master_for(REDIS_SENTINEL_MASTER, **options)
+    return redis.Redis(host=REDIS_HOST, port=REDIS_PORT, **options)
+
+
+def connect_redis(retries=30, delay=2.0):
+    import redis
+    client = redis_client()
+    target = f"sentinel {REDIS_SENTINELS}" if REDIS_SENTINELS else f"{REDIS_HOST}:{REDIS_PORT}"
     for attempt in range(1, retries + 1):
         try:
             client.ping()
-            log(f"[redis] connected to {REDIS_HOST}:{REDIS_PORT}")
+            log(f"[redis] connected to {target}")
             return client
-        except (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError):
+        except redis.exceptions.RedisError:     # includes "no primary known yet"
             log(f"[redis] unreachable (attempt {attempt}/{retries})...")
             time.sleep(delay)
     raise SystemExit("Redis unreachable: check that the service is running.")
@@ -188,17 +208,26 @@ def connect_mongo(retries=30, delay=2.0):
     raise SystemExit("MongoDB unreachable: check that the service is running.")
 
 
-def ensure_indexes(col):
-    """Compound index for per-turbine and date-range queries (idempotent)."""
+def ensure_indexes(col, retention_days=None):
+    """Compound index for per-turbine and date-range queries, plus an optional TTL index
+    that deletes readings `retention_days` after they were received (idempotent)."""
     col.create_index([(FIELDS["turbine"], 1), ("ts", -1)])
+    days = RETENTION_DAYS if retention_days is None else retention_days
+    if days > 0:
+        seconds = days * 86400
+        existing = col.index_information().get("received_at_1")
+        if existing and existing.get("expireAfterSeconds") != seconds:
+            col.drop_index("received_at_1")
+        col.create_index("received_at", expireAfterSeconds=seconds)
 
 
-def make_mqtt_client(client_id=""):
-    """Works with paho-mqtt 1.x and 2.x."""
+def make_mqtt_client(client_id="", **options):
+    """paho-mqtt 2.x client, with credentials when MQTT_USERNAME is set."""
     import paho.mqtt.client as mqtt
-    if hasattr(mqtt, "CallbackAPIVersion"):                          # paho-mqtt >= 2.0
-        return mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
-    return mqtt.Client(client_id=client_id)                          # paho-mqtt 1.x
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id, **options)
+    if MQTT_USERNAME:
+        client.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD)
+    return client
 
 
 def connect_mqtt(client, retries=30, delay=2.0):

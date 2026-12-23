@@ -29,6 +29,7 @@ RATED_SPEED = 12.0     # m/s: rated power from here
 CUT_OUT = 25.0         # m/s: safety stop above this
 INTERVAL_HOURS = 0.25  # one message = 15 minutes
 ENERGY_MAX = 450.0     # kWh per message (cap)
+CLOCK_TOPIC = "wind/sim/clock"   # retained: next simulated instant
 
 # Field names of the message
 K_TIME, K_WIND, K_ENERGY, K_POWER = "# Date and time", "Wind speed (m/s)", "Energy Export (kWh)", "Power (kW)"
@@ -95,8 +96,8 @@ def main():
     parser.add_argument("--interval", type=float, default=1.0, help="seconds between two sends")
     parser.add_argument("--sim-step-min", type=float, default=0.0,
                         help="SIMULATED minutes per send (0 = real time)")
-    parser.add_argument("--start", default="2027-01-01 00:00:00",
-                        help="start of the simulated clock (with --sim-step-min)")
+    parser.add_argument("--start", help="start of the simulated clock (default: resume where the last run "
+                                        "stopped, else 2027-01-01 00:00:00)")
     parser.add_argument("--null-rate", type=float, default=0.05, help="probability of a null measurement")
     parser.add_argument("--count", type=int, default=0, help="messages per turbine (0 = endless)")
     parser.add_argument("--seed", type=int, default=None)
@@ -106,10 +107,18 @@ def main():
     turbines = [Turbine(t, rng, null_rate=args.null_rate) for t in args.turbines]
 
     client = c.make_mqtt_client("generator")
+    saved = {}
+    client.on_connect = lambda cl, *_: cl.subscribe(CLOCK_TOPIC, qos=1)
+    client.on_message = lambda cl, userdata, msg: saved.update(clock=msg.payload.decode())
     c.connect_mqtt(client)
     client.loop_start()
 
-    sim_clock = datetime.fromisoformat(args.start)
+    start = args.start
+    if args.sim_step_min > 0 and not start:
+        time.sleep(1.0)                    # the broker sends the retained clock right away
+        start = saved.get("clock")
+    sim_clock = datetime.fromisoformat(start or "2027-01-01 00:00:00")
+    client.unsubscribe(CLOCK_TOPIC)
     sent = 0
     c.log(f"[generator] publishing on {c.TOPIC_PREFIX}<ID> for {', '.join(args.turbines)} (Ctrl+C to stop)")
     try:
@@ -120,7 +129,9 @@ def main():
             else:
                 when = datetime.now()
             for turbine in turbines:
-                client.publish(c.TOPIC_PREFIX + turbine.id, json.dumps(turbine.step(when), indent=4))
+                client.publish(c.TOPIC_PREFIX + turbine.id, json.dumps(turbine.step(when), indent=4), qos=1)
+            if args.sim_step_min > 0:
+                client.publish(CLOCK_TOPIC, sim_clock.isoformat(), qos=1, retain=True)
             sent += 1
             if sent % 50 == 0:
                 c.log(f"[generator] {sent} messages per turbine (clock: {when:%Y-%m-%d %H:%M})")

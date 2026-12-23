@@ -1,0 +1,21 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit and integration tests
+        run: docker compose run --rm --build tests
+      - name: End-to-end smoke test
+        run: |
+          docker compose up -d --build
+          sleep 30
+          docker compose run --rm node3-queries | tee kpi.txt
+          grep -q "FARM TOTAL" kpi.txt
+          curl --fail --retry 10 --retry-delay 2 --retry-all-errors http://127.0.0.1:8501/_stcore/health
+      - name: Logs
+        if: failure()
+        run: docker compose logs --tail 50

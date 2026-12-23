@@ -22,6 +22,9 @@ def pending(r, turbine="T101"):
 
 class DownCollection:
     """A MongoDB that is unreachable."""
+    def index_information(self):
+        return {}
+
     def create_index(self, *args, **kwargs):
         pass
 
@@ -97,3 +100,34 @@ def test_unusable_entry_is_acknowledged(r, col, payload):
     store.ensure_groups(r)
     store.consume_once(col, r, block_ms=100)
     assert col.count_documents({}) == 0 and store.STATS["rejected"] == 1 and pending(r) == 0
+
+
+def test_same_reading_published_twice_is_stored_once(r, col):
+    publish(r, wind=5.0)
+    publish(r, wind=5.0)                          # MQTT redelivery: a new Redis entry
+    store.ensure_groups(r)
+    store.consume_once(col, r, block_ms=100)
+    assert col.count_documents({}) == 1 and store.STATS["duplicates"] == 1 and pending(r) == 0
+
+
+def test_readings_without_source_time_are_all_kept(r, col):
+    publish(r, when=None)
+    publish(r, when=None)
+    store.ensure_groups(r)
+    store.consume_once(col, r, block_ms=100)
+    assert col.count_documents({}) == 2
+
+
+def test_node1_waits_for_redis_before_acknowledging(r, monkeypatch):
+    import redis
+    real_xadd, calls = r.xadd, []
+
+    def flaky(*args, **kwargs):
+        calls.append(1)
+        if len(calls) < 3:
+            raise redis.exceptions.ConnectionError("down")
+        return real_xadd(*args, **kwargs)
+
+    monkeypatch.setattr(r, "xadd", flaky)
+    node1_ingest.process(r, c.TOPIC_PREFIX + "T101", message(), retry_delay=0)
+    assert len(calls) == 3 and r.xlen(c.stream_name("T101")) == 1

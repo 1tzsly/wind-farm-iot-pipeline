@@ -1,14 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="632" height="228" viewBox="0 0 632 228" font-family="Consolas, Menlo, 'DejaVu Sans Mono', monospace" font-size="14">
-<rect width="632" height="228" rx="10" fill="#0d1117"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="667" height="328" viewBox="0 0 667 328" font-family="Consolas, Menlo, 'DejaVu Sans Mono', monospace" font-size="14">
+<rect width="667" height="328" rx="10" fill="#0d1117"/>
 <circle cx="24" cy="20" r="6" fill="#ff5f56"/>
 <circle cx="44" cy="20" r="6" fill="#ffbd2e"/>
 <circle cx="64" cy="20" r="6" fill="#27c93f"/>
-<text x="316.0" y="25" fill="#8b949e" text-anchor="middle">Fault tolerance: stop and restart the storage node</text>
-<text x="24" y="66" fill="#7ee787" textLength="562.8" xml:space="preserve">$ docker compose stop node2-store          # storage node goes down</text>
-<text x="24" y="86" fill="#e6edf3" textLength="504.0" xml:space="preserve">readings in MongoDB : 1164 -&gt; 1164   (nothing new is stored)</text>
-<text x="24" y="106" fill="#e6edf3" textLength="445.2" xml:space="preserve">backlog on wind:T101: 90   (Redis keeps the messages)</text>
-<text x="24" y="146" fill="#7ee787" textLength="571.2" xml:space="preserve">$ docker compose start node2-store         # storage node comes back</text>
-<text x="24" y="166" fill="#e6edf3" textLength="218.4" xml:space="preserve">readings in MongoDB : 1434</text>
-<text x="24" y="186" fill="#e6edf3" textLength="193.2" xml:space="preserve">backlog on wind:T101: 0</text>
-<text x="24" y="206" fill="#e6edf3" textLength="436.8" xml:space="preserve">messages in Redis   : 1434   (no loss, no duplicate)</text>
+<text x="333.5" y="25" fill="#8b949e" text-anchor="middle">Outages: ingestion, broker and Redis</text>
+<text x="24" y="66" fill="#7ee787" textLength="554.4" xml:space="preserve">$ docker compose stop node1-ingest           # ingestion goes down</text>
+<text x="24" y="86" fill="#e6edf3" textLength="571.2" xml:space="preserve">300 readings published meanwhile. In MongoDB: 0   (node1 running: 0)</text>
+<text x="24" y="106" fill="#7ee787" textLength="604.8" xml:space="preserve">$ docker compose restart mosquitto            # even the broker restarts</text>
+<text x="24" y="126" fill="#7ee787" textLength="294.0" xml:space="preserve">$ docker compose start node1-ingest</text>
+<text x="24" y="146" fill="#e6edf3" textLength="184.8" xml:space="preserve">In MongoDB: 300 of 300</text>
+<text x="24" y="186" fill="#7ee787" textLength="537.6" xml:space="preserve">$ docker compose stop redis                   # buffer goes down</text>
+<text x="24" y="206" fill="#e6edf3" textLength="294.0" xml:space="preserve">150 more published. In MongoDB: 300</text>
+<text x="24" y="226" fill="#7ee787" textLength="235.2" xml:space="preserve">$ docker compose start redis</text>
+<text x="24" y="246" fill="#e6edf3" textLength="184.8" xml:space="preserve">In MongoDB: 450 of 450</text>
+<text x="24" y="286" fill="#e6edf3" textLength="352.8" xml:space="preserve">Same 150 readings published a second time:</text>
+<text x="24" y="306" fill="#e6edf3" textLength="319.2" xml:space="preserve">In MongoDB: 450   (duplicates ignored)</text>
 </svg>

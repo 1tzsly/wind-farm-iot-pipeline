@@ -60,7 +60,7 @@ def test_ingest_writes_to_the_turbine_stream():
     stream, doc = r.entries[0]
     assert stream == "wind:T102"
     assert doc["wind_speed"] is None and doc["power_kw"] is None
-    assert doc["energy_kwh"] == 100.0 and "received_at" in doc
+    assert doc["energy_kwh"] is None and "received_at" in doc      # unknown, not 0
 
 
 def test_ingest_topic_wins_over_payload_turbine():
@@ -87,5 +87,5 @@ def test_generator_output_survives_the_pipeline():
         data = turbine.step(datetime(2027, 1, 1))
         cleaned = c.clean_message(c.normalize(data))
         assert cleaned["turbine_id"] == "T101"
-        if cleaned["power_kw"] is None or cleaned["power_kw"] <= 0:
+        if cleaned["power_kw"] is not None and cleaned["power_kw"] <= 0:
             assert cleaned["energy_kwh"] == 0

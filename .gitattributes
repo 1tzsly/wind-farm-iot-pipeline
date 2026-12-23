@@ -1,0 +1,2 @@
+# files read inside Linux containers keep LF endings on Windows clones
+*.sh text eol=lf

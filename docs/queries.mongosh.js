@@ -27,20 +27,24 @@ printjson(wf.readings.aggregate([
   { $sort: { _id: 1 } }
 ]).toArray());
 
-print("\n=== 3. Energy per turbine per day (kWh) ===");
-printjson(wf.readings.aggregate([
+// A reading with unknown power has energy_kwh = null. The estimate gives it that day's average.
+const perDay = [
   { $group: {
       _id: { turbine: "$turbine_id",
              day: { $dateToString: { format: "%Y-%m-%d", date: "$ts" } } },
       energy_kwh: { $sum: "$energy_kwh" },
+      average: { $avg: "$energy_kwh" },
       readings: { $sum: 1 } } },
-  { $sort: { "_id.turbine": 1, "_id.day": 1 } }
-]).toArray());
+  { $set: { estimated_kwh: { $multiply: [{ $ifNull: ["$average", 0] }, "$readings"] } } }
+];
+
+print("\n=== 3. Energy per turbine per day (kWh) ===");
+printjson(wf.readings.aggregate([...perDay, { $sort: { "_id.turbine": 1, "_id.day": 1 } }]).toArray());
 
 print("\n=== 4. Total exported energy (kWh) ===");
-printjson(wf.readings.aggregate([
-  { $group: { _id: "$turbine_id", energy_kwh: { $sum: "$energy_kwh" } } },
-  { $group: { _id: null,
-              farm_total_kwh: { $sum: "$energy_kwh" },
-              turbines: { $push: { turbine: "$_id", kwh: "$energy_kwh" } } } }
+printjson(wf.readings.aggregate([...perDay,
+  { $group: { _id: "$_id.turbine",
+              energy_kwh: { $sum: "$energy_kwh" },
+              estimated_kwh: { $sum: "$estimated_kwh" } } },
+  { $sort: { _id: 1 } }
 ]).toArray());

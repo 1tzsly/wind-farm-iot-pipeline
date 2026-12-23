@@ -1,0 +1,94 @@
+# High availability: MongoDB replica set (3 members) + Redis primary, replica and 3 Sentinels.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.ha.yml up --build
+#
+# All containers run on one machine: this demonstrates automatic failover, not rack safety.
+
+x-ha-env: &ha-env
+  REDIS_SENTINELS: sentinel1:26379,sentinel2:26379,sentinel3:26379
+  MONGO_URI: mongodb://mongo:27017,mongo2:27017,mongo3:27017/?replicaSet=rs0
+
+x-mongo-member: &mongo-member
+  image: mongo:7
+  command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+  restart: unless-stopped
+
+x-sentinel: &sentinel
+  image: redis:7
+  command:
+    - sh
+    - -c
+    - |
+      cat > /tmp/sentinel.conf <<CONF
+      sentinel monitor wind 10.213.47.10 6379 2
+      sentinel down-after-milliseconds wind 3000
+      sentinel failover-timeout wind 10000
+      CONF
+      exec redis-sentinel /tmp/sentinel.conf
+  depends_on:
+    redis: {condition: service_healthy}
+    redis-replica: {condition: service_started}
+  restart: unless-stopped
+
+services:
+  mongo:
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    healthcheck:                         # initiates the replica set once, healthy when a primary exists
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - >-
+          try { rs.status() } catch (e) { rs.initiate({_id: "rs0", members: [
+          {_id: 0, host: "mongo:27017"}, {_id: 1, host: "mongo2:27017"}, {_id: 2, host: "mongo3:27017"}]}) }
+          quit(db.hello().primary ? 0 : 1)
+      retries: 30
+    depends_on: [mongo2, mongo3]
+  mongo2:
+    <<: *mongo-member
+    volumes: ["mongo2_data:/data/db"]
+  mongo3:
+    <<: *mongo-member
+    volumes: ["mongo3_data:/data/db"]
+
+  redis:
+    command: ["redis-server", "--appendonly", "yes", "--replica-announce-ip", "10.213.47.10"]
+    networks: {default: {ipv4_address: 10.213.47.10}}
+  redis-replica:
+    image: redis:7
+    command: ["redis-server", "--appendonly", "yes", "--replicaof", "10.213.47.10", "6379",
+              "--replica-announce-ip", "10.213.47.11"]
+    networks: {default: {ipv4_address: 10.213.47.11}}
+    volumes: ["redis_replica_data:/data"]
+    depends_on:
+      redis: {condition: service_healthy}
+    restart: unless-stopped
+  sentinel1: *sentinel
+  sentinel2: *sentinel
+  sentinel3: *sentinel
+
+  node1-ingest:
+    environment: *ha-env
+    depends_on: [sentinel1, sentinel2, sentinel3]
+  node2-store:
+    environment: *ha-env
+    depends_on: [sentinel1, sentinel2, sentinel3]
+  node3-queries:
+    environment: *ha-env
+  dashboard:
+    environment: *ha-env
+
+# Sentinel tracks Redis by address: a stopped container loses its DNS name, so the two Redis
+# servers get fixed IPs. Change the subnet if it collides with a network of yours.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.213.47.0/24
+          ip_range: 10.213.47.128/25
+
+volumes:
+  mongo2_data:
+  mongo3_data:
+  redis_replica_data:

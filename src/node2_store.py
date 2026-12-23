@@ -2,6 +2,7 @@
 import json
 import os
 import time
+from datetime import timezone
 
 import redis
 from bson.errors import InvalidDocument
@@ -9,6 +10,7 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 
 import common as c
 
+UNREADABLE = c.parse_ts(0).replace(year=1, tzinfo=timezone.utc)
 CONSUMER = os.getenv("CONSUMER_NAME", "node2")
 CLAIM_IDLE_MS = 60_000      # a message left unacknowledged this long belongs to a dead consumer
 STATS = {"stored": 0, "duplicates": 0, "rejected": 0}
@@ -21,8 +23,15 @@ def to_document(stream, msg_id, fields):
     if c.is_missing(doc.get(c.FIELDS["turbine"])):
         doc[c.FIELDS["turbine"]] = turbine
     received = c.parse_ts(doc.get("received_at"))
-    doc["ts"] = c.parse_ts(doc.get(c.FIELDS["timestamp"]), default=received)
-    doc["_id"] = f"{stream}:{msg_id}"          # replaying a message cannot create a duplicate
+    doc["received_at"] = received              # a real date, needed by the TTL index
+    source_time = doc.get(c.FIELDS["timestamp"])
+    doc["ts"] = c.parse_ts(source_time, default=received)
+    # One reading per turbine per instant: a redelivered or re-published message is a duplicate.
+    # Without a readable source time, fall back to the Redis entry id.
+    if c.parse_ts(source_time, default=UNREADABLE) != UNREADABLE:
+        doc["_id"] = f"{doc[c.FIELDS['turbine']]}|{doc['ts'].isoformat()}"
+    else:
+        doc["_id"] = f"{stream}:{msg_id}"
     return doc
 
 

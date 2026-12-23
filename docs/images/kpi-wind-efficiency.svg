@@ -1,37 +1,31 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="684" height="728" viewBox="0 0 684 728" font-family="Consolas, Menlo, 'DejaVu Sans Mono', monospace" font-size="14">
-<rect width="684" height="728" rx="10" fill="#0d1117"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1011" height="608" viewBox="0 0 1011 608" font-family="Consolas, Menlo, 'DejaVu Sans Mono', monospace" font-size="14">
+<rect width="1011" height="608" rx="10" fill="#0d1117"/>
 <circle cx="24" cy="20" r="6" fill="#ff5f56"/>
 <circle cx="44" cy="20" r="6" fill="#ffbd2e"/>
 <circle cx="64" cy="20" r="6" fill="#27c93f"/>
-<text x="342.0" y="25" fill="#8b949e" text-anchor="middle">KPI 1 and 2</text>
-<text x="24" y="66" fill="#7ee787" textLength="621.6" xml:space="preserve">$ docker compose run --rm node3-queries python node3_queries.py --unit day</text>
+<text x="505.5" y="25" fill="#8b949e" text-anchor="middle">KPI 1 and 2</text>
+<text x="24" y="66" fill="#7ee787" textLength="940.8" xml:space="preserve">$ docker compose run --rm node3-queries python node3_queries.py --unit day --since 2027-01-01 --until 2027-01-04</text>
 <text x="24" y="106" fill="#79c0ff" textLength="193.2" xml:space="preserve">=== 0. Data quality ===</text>
-<text x="24" y="126" fill="#e6edf3" textLength="260.4" xml:space="preserve">readings stored          : 1164</text>
-<text x="24" y="146" fill="#e6edf3" textLength="243.6" xml:space="preserve">missing wind speed (null): 62</text>
-<text x="24" y="166" fill="#e6edf3" textLength="252.0" xml:space="preserve">missing power (null)     : 126</text>
-<text x="24" y="186" fill="#e6edf3" textLength="436.8" xml:space="preserve">negative power (anomaly) : 97  (excluded from KPI 2)</text>
+<text x="24" y="126" fill="#e6edf3" textLength="260.4" xml:space="preserve">readings stored          : 2586</text>
+<text x="24" y="146" fill="#e6edf3" textLength="252.0" xml:space="preserve">missing wind speed (null): 121</text>
+<text x="24" y="166" fill="#e6edf3" textLength="252.0" xml:space="preserve">missing power (null)     : 244</text>
+<text x="24" y="186" fill="#e6edf3" textLength="445.2" xml:space="preserve">negative power (anomaly) : 183  (excluded from KPI 2)</text>
 <text x="24" y="226" fill="#79c0ff" textLength="462.0" xml:space="preserve">=== 1. Average wind speed (m/s) per turbine per day ===</text>
 <text x="24" y="246" fill="#e6edf3" textLength="327.6" xml:space="preserve">turbine  day         avg wind  readings</text>
 <text x="24" y="266" fill="#e6edf3" textLength="327.6" xml:space="preserve">-------  ----------  --------  --------</text>
-<text x="24" y="286" fill="#e6edf3" textLength="277.2" xml:space="preserve">T101     2027-01-01  5.05      96</text>
-<text x="24" y="306" fill="#e6edf3" textLength="277.2" xml:space="preserve">T101     2027-01-02  6.17      96</text>
-<text x="24" y="326" fill="#e6edf3" textLength="277.2" xml:space="preserve">T101     2027-01-03  5.06      96</text>
-<text x="24" y="346" fill="#e6edf3" textLength="277.2" xml:space="preserve">T101     2027-01-04  7.07      96</text>
-<text x="24" y="366" fill="#e6edf3" textLength="268.8" xml:space="preserve">T101     2027-01-05  7.53      4</text>
-<text x="24" y="386" fill="#e6edf3" textLength="277.2" xml:space="preserve">T102     2027-01-01  6.21      96</text>
-<text x="24" y="406" fill="#e6edf3" textLength="277.2" xml:space="preserve">T102     2027-01-02  5.36      96</text>
-<text x="24" y="426" fill="#e6edf3" textLength="277.2" xml:space="preserve">T102     2027-01-03  5.80      96</text>
-<text x="24" y="446" fill="#e6edf3" textLength="277.2" xml:space="preserve">T102     2027-01-04  4.09      96</text>
-<text x="24" y="466" fill="#e6edf3" textLength="268.8" xml:space="preserve">T102     2027-01-05  8.07      4</text>
-<text x="24" y="486" fill="#e6edf3" textLength="277.2" xml:space="preserve">T103     2027-01-01  6.07      96</text>
-<text x="24" y="506" fill="#e6edf3" textLength="277.2" xml:space="preserve">T103     2027-01-02  6.12      96</text>
-<text x="24" y="526" fill="#e6edf3" textLength="277.2" xml:space="preserve">T103     2027-01-03  5.72      96</text>
-<text x="24" y="546" fill="#e6edf3" textLength="277.2" xml:space="preserve">T103     2027-01-04  4.85      96</text>
-<text x="24" y="566" fill="#e6edf3" textLength="268.8" xml:space="preserve">T103     2027-01-05  6.38      4</text>
-<text x="24" y="606" fill="#79c0ff" textLength="504.0" xml:space="preserve">=== 2. Production efficiency = power / wind (kW per m/s) ===</text>
-<text x="24" y="626" fill="#e6edf3" textLength="243.6" xml:space="preserve">turbine  efficiency  readings</text>
-<text x="24" y="646" fill="#e6edf3" textLength="243.6" xml:space="preserve">-------  ----------  --------</text>
-<text x="24" y="666" fill="#e6edf3" textLength="201.6" xml:space="preserve">T101     22.49       293</text>
-<text x="24" y="686" fill="#e6edf3" textLength="201.6" xml:space="preserve">T102     20.00       267</text>
-<text x="24" y="706" fill="#e6edf3" textLength="201.6" xml:space="preserve">T103     20.83       269</text>
+<text x="24" y="286" fill="#e6edf3" textLength="277.2" xml:space="preserve">T101     2027-01-01  6.33      96</text>
+<text x="24" y="306" fill="#e6edf3" textLength="277.2" xml:space="preserve">T101     2027-01-02  6.24      96</text>
+<text x="24" y="326" fill="#e6edf3" textLength="277.2" xml:space="preserve">T101     2027-01-03  6.79      96</text>
+<text x="24" y="346" fill="#e6edf3" textLength="277.2" xml:space="preserve">T102     2027-01-01  6.07      96</text>
+<text x="24" y="366" fill="#e6edf3" textLength="277.2" xml:space="preserve">T102     2027-01-02  7.85      96</text>
+<text x="24" y="386" fill="#e6edf3" textLength="277.2" xml:space="preserve">T102     2027-01-03  6.28      96</text>
+<text x="24" y="406" fill="#e6edf3" textLength="277.2" xml:space="preserve">T103     2027-01-01  5.99      96</text>
+<text x="24" y="426" fill="#e6edf3" textLength="277.2" xml:space="preserve">T103     2027-01-02  4.65      96</text>
+<text x="24" y="446" fill="#e6edf3" textLength="277.2" xml:space="preserve">T103     2027-01-03  5.22      96</text>
+<text x="24" y="486" fill="#79c0ff" textLength="504.0" xml:space="preserve">=== 2. Production efficiency = power / wind (kW per m/s) ===</text>
+<text x="24" y="506" fill="#e6edf3" textLength="243.6" xml:space="preserve">turbine  efficiency  readings</text>
+<text x="24" y="526" fill="#e6edf3" textLength="243.6" xml:space="preserve">-------  ----------  --------</text>
+<text x="24" y="546" fill="#e6edf3" textLength="201.6" xml:space="preserve">T101     36.58       215</text>
+<text x="24" y="566" fill="#e6edf3" textLength="201.6" xml:space="preserve">T102     33.26       212</text>
+<text x="24" y="586" fill="#e6edf3" textLength="201.6" xml:space="preserve">T103     23.99       185</text>
 </svg>

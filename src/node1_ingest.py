@@ -1,6 +1,9 @@
 """Node 1 - ingestion: MQTT -> flatten and clean -> one Redis Stream per turbine."""
 import json
+import time
 from datetime import datetime, timezone
+
+import redis
 
 import common as c
 
@@ -26,6 +29,8 @@ def handle_message(r, topic, payload):
 
     cleaned = c.clean_message(c.normalize(data))
     cleaned[c.FIELDS["turbine"]] = turbine           # the topic is the partition key
+    if cleaned[c.FIELDS["power"]] is None:
+        cleaned[c.FIELDS["energy"]] = None           # the source sends 0: it is unknown, not zero
     STATS["nulls"] += sum(1 for v in cleaned.values() if v is None)
     cleaned["received_at"] = datetime.now(timezone.utc).isoformat()
     message_id = r.xadd(c.stream_name(turbine), {"payload": json.dumps(cleaned)},
@@ -37,20 +42,34 @@ def handle_message(r, topic, payload):
     return message_id
 
 
+def process(r, topic, payload, retry_delay=1.0):
+    """Handle one message, waiting out a Redis outage. Returns once it is safe to acknowledge."""
+    while True:
+        try:
+            handle_message(r, topic, payload)
+            return
+        except redis.exceptions.RedisError as error:
+            c.log(f"[node1] Redis unavailable, message kept: {error}")
+            time.sleep(retry_delay)
+        except Exception as error:           # one bad message must not stop the node
+            c.log(f"[node1] error: {error}")
+            return
+
+
 def main():
     r = c.connect_redis()
-    client = c.make_mqtt_client("node1-ingest")
+    # Fixed client id + persistent session: the broker queues QoS 1 messages while node 1 is down.
+    # Manual ack: the broker is told "received" only once the message is in Redis.
+    client = c.make_mqtt_client("node1-ingest", clean_session=False, manual_ack=True)
 
     def on_connect(client, userdata, flags, rc, properties=None):
         # also runs after an automatic reconnect, so the subscription is restored
         c.log(f"[node1] connected to the broker ({rc}), subscribing to {c.MQTT_TOPIC}")
-        client.subscribe(c.MQTT_TOPIC)
+        client.subscribe(c.MQTT_TOPIC, qos=1)
 
     def on_message(client, userdata, msg):
-        try:
-            handle_message(r, msg.topic, msg.payload)
-        except Exception as error:           # one bad message must not stop the node
-            c.log(f"[node1] error: {error}")
+        process(r, msg.topic, msg.payload)
+        client.ack(msg.mid, msg.qos)
 
     client.on_connect = on_connect
     client.on_message = on_message
