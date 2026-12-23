@@ -1,58 +1,81 @@
-
+"""Node 2 - storage: Redis consumer group -> MongoDB, acknowledged only after the write."""
 import json
 import os
+import time
 
 import redis
-from pymongo.errors import DuplicateKeyError
+from bson.errors import InvalidDocument
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 import common as c
 
 CONSUMER = os.getenv("CONSUMER_NAME", "node2")
-STATS = {"stockes": 0, "doublons": 0, "rejetes": 0}
+CLAIM_IDLE_MS = 60_000      # a message left unacknowledged this long belongs to a dead consumer
+STATS = {"stored": 0, "duplicates": 0, "rejected": 0}
 
 
 def to_document(stream, msg_id, fields):
-    """Transforme une entrée de stream en document MongoDB (avec une vraie date `ts`)."""
+    """Turn a stream entry into a MongoDB document with a real `ts` date."""
     doc = json.loads(fields["payload"])
     turbine = stream[len(c.STREAM_PREFIX):]
     if c.is_missing(doc.get(c.FIELDS["turbine"])):
         doc[c.FIELDS["turbine"]] = turbine
     received = c.parse_ts(doc.get("received_at"))
     doc["ts"] = c.parse_ts(doc.get(c.FIELDS["timestamp"]), default=received)
-    doc["_id"] = f"{stream}:{msg_id}"
+    doc["_id"] = f"{stream}:{msg_id}"          # replaying a message cannot create a duplicate
     return doc
 
 
+def reject(r, stream, msg_id, error):
+    """An entry that can never be stored is acknowledged so it does not block the stream."""
+    STATS["rejected"] += 1
+    c.log(f"[node2] entry rejected {stream} {msg_id}: {error!r}")
+    r.xack(stream, c.GROUP, msg_id)
+    return False
+
+
 def store_entry(col, r, stream, msg_id, fields):
-    """Écrit UNE entrée dans MongoDB puis l'acquitte (XACK). Retourne True si stockée."""
+    """Write ONE entry to MongoDB, then XACK it. Returns False if the entry is unusable.
+    A MongoDB outage raises before the XACK, so the entry stays pending."""
     try:
-        doc = to_document(stream, msg_id, fields)
-    except (ValueError, KeyError) as error:          
-        STATS["rejetes"] += 1
-        c.log(f"[node2] entrée rejetée {stream} {msg_id} : {error}")
-        r.xack(stream, c.GROUP, msg_id)
-        return False
+        doc = to_document(stream, msg_id, fields)    # TypeError: entry trimmed from the stream
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        return reject(r, stream, msg_id, error)
     try:
         col.insert_one(doc)
-        STATS["stockes"] += 1
-    except DuplicateKeyError:                        
-        STATS["doublons"] += 1
+        STATS["stored"] += 1
+    except DuplicateKeyError:
+        STATS["duplicates"] += 1
+    except (InvalidDocument, OverflowError) as error:  # not representable in BSON
+        return reject(r, stream, msg_id, error)
     r.xack(stream, c.GROUP, msg_id)
     return True
 
 
 def ensure_groups(r):
-    """Crée le groupe de consommateurs sur chaque stream (id "0" = lire depuis le début)."""
+    """Create the consumer group on every stream (MKSTREAM creates a missing stream;
+    id "0" reads it from the beginning)."""
     for turbine in c.TURBINES:
         try:
             r.xgroup_create(c.stream_name(turbine), c.GROUP, id="0", mkstream=True)
         except redis.exceptions.ResponseError as error:
-            if "BUSYGROUP" not in str(error):        
+            if "BUSYGROUP" not in str(error):          # group already exists
                 raise
 
 
+def claim_stale(r, consumer=CONSUMER, min_idle_ms=CLAIM_IDLE_MS):
+    """Take over messages abandoned by another consumer of the group (XAUTOCLAIM)."""
+    for turbine in c.TURBINES:
+        start = "0-0"
+        while True:
+            start = r.xautoclaim(c.stream_name(turbine), c.GROUP, consumer,
+                                 min_idle_time=min_idle_ms, start_id=start, justid=False)[0]
+            if start == "0-0":
+                break
+
+
 def drain_pending(col, r, consumer=CONSUMER):
-    """Reprend les messages déjà livrés à ce consommateur mais jamais acquittés (crash précédent)."""
+    """Process messages already delivered to this consumer but never acknowledged."""
     for turbine in c.TURBINES:
         stream = c.stream_name(turbine)
         while True:
@@ -65,8 +88,8 @@ def drain_pending(col, r, consumer=CONSUMER):
 
 
 def consume_once(col, r, consumer=CONSUMER, block_ms=5000):
-    """Lit les NOUVEAUX messages de tous les streams et les stocke. Retourne le nombre traité."""
-    streams = {c.stream_name(t): ">" for t in c.TURBINES}      
+    """Read NEW messages from every stream and store them. Returns how many were handled."""
+    streams = {c.stream_name(t): ">" for t in c.TURBINES}
     processed = 0
     for stream, entries in r.xreadgroup(c.GROUP, consumer, streams, count=100, block=block_ms) or []:
         for msg_id, fields in entries:
@@ -75,21 +98,38 @@ def consume_once(col, r, consumer=CONSUMER, block_ms=5000):
     return processed
 
 
+def run_cycle(col, r, ready, consumer=CONSUMER, block_ms=5000, retry_delay=2.0):
+    """One iteration of the main loop. Returns False when recovery is needed next time."""
+    try:
+        if not ready:
+            c.ensure_indexes(col)
+            ensure_groups(r)
+            claim_stale(r, consumer)
+            drain_pending(col, r, consumer)
+        consume_once(col, r, consumer, block_ms)
+        return True
+    except (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError, PyMongoError) as error:
+        c.log(f"[node2] service unavailable, retrying: {error}")
+    except redis.exceptions.ResponseError as error:
+        if "NOGROUP" not in str(error):                # stream or group deleted while running
+            raise
+        c.log("[node2] consumer group missing, recreating it")
+    time.sleep(retry_delay)
+    return False
+
+
 def main():
     r = c.connect_redis()
     col = c.connect_mongo()
-    col.create_index([(c.FIELDS["turbine"], 1), ("ts", -1)])   
-    ensure_groups(r)
-    drain_pending(col, r)
-    c.log(f"[node2] prêt : consommateur « {CONSUMER} », groupe « {c.GROUP} », streams "
+    c.log(f"[node2] consumer '{CONSUMER}' in group '{c.GROUP}', streams "
           + ", ".join(c.stream_name(t) for t in c.TURBINES))
-    last_logged = 0
+    ready, last_logged = False, 0
     while True:
-        consume_once(col, r)
-        if STATS["stockes"] - last_logged >= 100:
-            last_logged = STATS["stockes"]
-            c.log(f"[node2] {STATS['stockes']} mesures stockées dans MongoDB "
-                  f"({STATS['doublons']} doublons évités, {STATS['rejetes']} rejetées)")
+        ready = run_cycle(col, r, ready)
+        if STATS["stored"] - last_logged >= 100:
+            last_logged = STATS["stored"]
+            c.log(f"[node2] {STATS['stored']} readings stored in MongoDB "
+                  f"({STATS['duplicates']} duplicates skipped, {STATS['rejected']} rejected)")
 
 
 if __name__ == "__main__":

@@ -1,10 +1,11 @@
+"""Shared configuration, message cleaning and connection helpers."""
 import math
 import os
 import time
 from datetime import datetime, timezone
 
 # ---------------------------------------------------------------------------
-# Connexions (variables d'environnement ; valeurs par défaut = machine locale)
+# Connections (environment variables; defaults target the local machine)
 # ---------------------------------------------------------------------------
 MQTT_HOST = os.getenv("MQTT_HOST", "localhost")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
@@ -19,12 +20,12 @@ MONGO_DB = os.getenv("MONGO_DB", "wind_farm")
 MONGO_COLLECTION = os.getenv("MONGO_COLLECTION", "readings")
 
 # ---------------------------------------------------------------------------
-# Répartition des données : UN stream Redis par éolienne (clé de partition = turbine_id)
+# Data distribution: ONE Redis stream per turbine (partition key = turbine_id)
 # ---------------------------------------------------------------------------
 TURBINES = [t.strip() for t in os.getenv("TURBINES", "T101,T102,T103").split(",")]
 STREAM_PREFIX = "wind:"
-GROUP = "storage"                             # groupe de consommateurs du nœud 2
-STREAM_MAXLEN = int(os.getenv("STREAM_MAXLEN", "100000"))   # Redis = tampon, pas archive
+GROUP = "storage"                             # consumer group used by node 2
+STREAM_MAXLEN = int(os.getenv("STREAM_MAXLEN", "100000"))   # Redis is a buffer, not an archive
 
 
 def stream_name(turbine):
@@ -32,18 +33,17 @@ def stream_name(turbine):
 
 
 # ---------------------------------------------------------------------------
-# Format des messages des éoliennes (scripts du formateur) -> format propre pour MongoDB
+# Turbine message format -> flat document
 #
-# Message reçu :
+# Received:
 #   {"turbine_id": "T101", "# row": 7,
 #    "data": {"# Date and time": "2026-11-28 14:03:22.123", "Wind speed (m/s)": 5.1,
 #             "Energy Export (kWh)": 12.3, "Power (kW)": 49.2}}
 #
-# Les noms d'origine contiennent des espaces, des parenthèses et des « # » : pénibles à
-# requêter. Le nœud 1 les renomme (normalize) et aplatit le sous-objet "data".
-# >>> Si un autre message contient d'autres champs : ajoute UNE ligne dans FIELD_MAP <<<
+# The original names contain spaces, brackets and "#", which are painful to query,
+# so node 1 renames them and flattens "data". A new field needs one line here.
 # ---------------------------------------------------------------------------
-FIELD_MAP = {                          # nom dans le message reçu -> nom propre
+FIELD_MAP = {                          # name in the message -> clean name
     "turbine_id": "turbine_id",
     "# row": "row",
     "# Date and time": "timestamp",
@@ -52,19 +52,20 @@ FIELD_MAP = {                          # nom dans le message reçu -> nom propre
     "Energy Export (kWh)": "energy_kwh",
 }
 
-# Noms propres, utilisés par les nœuds 2 et 3 (ne pas modifier)
+# Clean names used by nodes 2 and 3
 FIELDS = {
     "turbine": "turbine_id",
     "row": "row",
     "timestamp": "timestamp",
     "wind": "wind_speed",              # m/s
-    "power": "power_kw",               # kW (peut être négatif : voir README)
-    "energy": "energy_kwh",            # kWh produits par mesure (= puissance x 0,25 h chez le formateur)
+    "power": "power_kw",               # kW (can be negative, see README)
+    "energy": "energy_kwh",            # kWh produced during one reading (power x 0.25 h)
 }
+NUMERIC_FIELDS = (FIELDS["wind"], FIELDS["power"], FIELDS["energy"])
 
 
 def normalize(raw):
-    
+    """Flatten the nested message and rename its fields. Absent fields become None."""
     inner = raw.get("data")
     sources = [raw, inner] if isinstance(inner, dict) else [raw]
     flat = {}
@@ -78,31 +79,46 @@ def normalize(raw):
 
 
 # ---------------------------------------------------------------------------
-# Nettoyage
+# Cleaning
 # ---------------------------------------------------------------------------
 _MISSING_STRINGS = {"", "nan", "none", "null", "na", "n/a"}
 
 
 def is_missing(value):
-    """True si la valeur est manquante : None, NaN (float) ou texte 'NaN', 'null', ''..."""
+    """True for None, NaN, +/-Infinity, or text such as '', 'NaN', 'null'."""
     if value is None:
         return True
-    if isinstance(value, float) and math.isnan(value):
+    if isinstance(value, float) and not math.isfinite(value):
         return True
     if isinstance(value, str) and value.strip().lower() in _MISSING_STRINGS:
         return True
     return False
 
 
+def to_number(value):
+    """Float for a usable measurement, None otherwise (missing, boolean or unreadable)."""
+    if is_missing(value) or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def clean_message(data):
-    """Remplace chaque valeur manquante par None (qui deviendra `null` en JSON puis dans MongoDB).
-    Les valeurs légitimes, y compris 0, sont conservées."""
-    return {key: (None if is_missing(value) else value) for key, value in data.items()}
+    """Missing values become None (`null` in MongoDB) and measurements become numbers.
+    Legitimate values, including 0, are kept."""
+    cleaned = {key: (None if is_missing(value) else value) for key, value in data.items()}
+    for key in NUMERIC_FIELDS:
+        if key in cleaned:
+            cleaned[key] = to_number(cleaned[key])
+    return cleaned
 
 
 def parse_ts(value, default=None):
-    """Convertit un horodatage (ISO 8601, epoch en secondes ou millisecondes, datetime)
-    en datetime UTC. Retourne `default` (ou l'heure actuelle) si absent ou illisible."""
+    """Convert a timestamp (ISO 8601, epoch seconds or milliseconds, datetime) to UTC.
+    Returns `default` (or the current time) when absent or unreadable."""
     fallback = default if default is not None else datetime.now(timezone.utc)
     try:
         if value is None:
@@ -116,12 +132,12 @@ def parse_ts(value, default=None):
             return datetime.fromtimestamp(seconds, tz=timezone.utc)
         else:
             text = str(value).strip()
-            try:                                   # "1700000000" (epoch écrit en texte)
+            try:                                   # epoch written as text
                 return parse_ts(float(text), default=fallback)
             except ValueError:
                 pass
             dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        if dt.tzinfo is None:                      # sans fuseau => on suppose UTC
+        if dt.tzinfo is None:                      # no timezone => assume UTC
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(timezone.utc)
     except (ValueError, OverflowError, OSError):
@@ -129,7 +145,7 @@ def parse_ts(value, default=None):
 
 
 # ---------------------------------------------------------------------------
-# Connexions avec réessais (imports différés : pas de dépendance au chargement)
+# Connections with retry (lazy imports: unit tests need no running service)
 # ---------------------------------------------------------------------------
 def log(message):
     print(message, flush=True)
@@ -137,36 +153,48 @@ def log(message):
 
 def connect_redis(retries=30, delay=2.0):
     import redis
-    client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+    from redis.backoff import ExponentialBackoff
+    from redis.retry import Retry
+    client = redis.Redis(
+        host=REDIS_HOST, port=REDIS_PORT, decode_responses=True,
+        # short network blips are retried inside each command, with exponential backoff
+        retry=Retry(ExponentialBackoff(cap=2, base=0.1), 5),
+        retry_on_error=[redis.exceptions.ConnectionError, redis.exceptions.TimeoutError],
+    )
     for attempt in range(1, retries + 1):
         try:
             client.ping()
-            log(f"[redis] connecté à {REDIS_HOST}:{REDIS_PORT}")
+            log(f"[redis] connected to {REDIS_HOST}:{REDIS_PORT}")
             return client
         except (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError):
-            log(f"[redis] injoignable (essai {attempt}/{retries})...")
+            log(f"[redis] unreachable (attempt {attempt}/{retries})...")
             time.sleep(delay)
-    raise SystemExit("Redis injoignable : vérifie que le service est démarré.")
+    raise SystemExit("Redis unreachable: check that the service is running.")
 
 
 def connect_mongo(retries=30, delay=2.0):
-    """Retourne la collection MongoDB (base MONGO_DB, collection MONGO_COLLECTION)."""
+    """Return the readings collection (database MONGO_DB, collection MONGO_COLLECTION)."""
     from pymongo import MongoClient
     from pymongo.errors import PyMongoError
     client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=2000)
     for attempt in range(1, retries + 1):
         try:
             client.admin.command("ping")
-            log(f"[mongo] connecté à {MONGO_URI} -> {MONGO_DB}.{MONGO_COLLECTION}")
+            log(f"[mongo] connected to {MONGO_URI} -> {MONGO_DB}.{MONGO_COLLECTION}")
             return client[MONGO_DB][MONGO_COLLECTION]
         except PyMongoError:
-            log(f"[mongo] injoignable (essai {attempt}/{retries})...")
+            log(f"[mongo] unreachable (attempt {attempt}/{retries})...")
             time.sleep(delay)
-    raise SystemExit("MongoDB injoignable : vérifie que le service est démarré.")
+    raise SystemExit("MongoDB unreachable: check that the service is running.")
+
+
+def ensure_indexes(col):
+    """Compound index for per-turbine and date-range queries (idempotent)."""
+    col.create_index([(FIELDS["turbine"], 1), ("ts", -1)])
 
 
 def make_mqtt_client(client_id=""):
-    """Compatible paho-mqtt 1.x et 2.x."""
+    """Works with paho-mqtt 1.x and 2.x."""
     import paho.mqtt.client as mqtt
     if hasattr(mqtt, "CallbackAPIVersion"):                          # paho-mqtt >= 2.0
         return mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
@@ -179,6 +207,6 @@ def connect_mqtt(client, retries=30, delay=2.0):
             client.connect(MQTT_HOST, MQTT_PORT, keepalive=60)
             return
         except OSError:
-            log(f"[mqtt] broker injoignable sur {MQTT_HOST}:{MQTT_PORT} (essai {attempt}/{retries})...")
+            log(f"[mqtt] broker unreachable at {MQTT_HOST}:{MQTT_PORT} (attempt {attempt}/{retries})...")
             time.sleep(delay)
-    raise SystemExit("Broker MQTT injoignable : vérifie que Mosquitto est « Running ».")
+    raise SystemExit("MQTT broker unreachable: check that Mosquitto is running.")

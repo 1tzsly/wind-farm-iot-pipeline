@@ -1,10 +1,11 @@
-# Pipeline IoT : MQTT -> Redis Streams -> MongoDB, avec 3 nœuds logiques.
+# IoT pipeline: MQTT -> Redis Streams -> MongoDB
 #
-#   docker compose up -d --build            infrastructure + nœud 1 + nœud 2
-#   docker compose up -d generator          données simulées (profil "demo")
-#   docker compose run --rm node3-queries   les 4 requêtes (profil "tools")
+#   docker compose up --build                  everything, including the turbine simulator
+#   docker compose run --rm node3-queries      print the four KPIs
+#   docker compose run --rm --build tests      unit + integration tests
 #
-# Les ports sont publiés sur 127.0.0.1 uniquement (le broker est anonyme).
+# Ports are published on 127.0.0.1 only (the broker is anonymous). If a port is already
+# taken (for example by a local Mosquitto service), override it: MQTT_HOST_PORT=18830.
 
 x-pipeline-env: &pipeline-env
   MQTT_HOST: mosquitto
@@ -15,52 +16,84 @@ services:
   # ---------------- Infrastructure ----------------
   mosquitto:
     image: eclipse-mosquitto:2
-    ports: ["127.0.0.1:1883:1883"]
+    ports: ["127.0.0.1:${MQTT_HOST_PORT:-1883}:1883"]
     volumes: ["./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro"]
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_sub -t '$$SYS/broker/version' -C 1 -W 3"]
+      interval: 5s
+      retries: 10
     restart: unless-stopped
 
   redis:
     image: redis:7
-    command: ["redis-server", "--appendonly", "yes"]   # persistance : les streams survivent à un redémarrage
-    ports: ["127.0.0.1:6379:6379"]
+    command: ["redis-server", "--appendonly", "yes"]   # streams survive a restart
+    ports: ["127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"]
     volumes: ["redis_data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
     restart: unless-stopped
 
   mongo:
     image: mongo:7
-    ports: ["127.0.0.1:27017:27017"]
+    ports: ["127.0.0.1:${MONGO_HOST_PORT:-27017}:27017"]
     volumes: ["mongo_data:/data/db"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 10s
+      retries: 10
     restart: unless-stopped
 
-  # ---------------- Les 3 nœuds ----------------
-  node1-ingest:                                        # NŒUD 1 : réception MQTT + nettoyage -> Redis
+  # ---------------- The three nodes ----------------
+  node1-ingest:                          # NODE 1: MQTT -> cleaning -> Redis
     build: .
     command: ["python", "node1_ingest.py"]
     environment: *pipeline-env
-    depends_on: [mosquitto, redis]
+    depends_on:
+      mosquitto: {condition: service_healthy}
+      redis: {condition: service_healthy}
     restart: unless-stopped
 
-  node2-store:                                         # NŒUD 2 : Redis -> MongoDB
+  node2-store:                           # NODE 2: Redis -> MongoDB
     build: .
     command: ["python", "node2_store.py"]
     environment: *pipeline-env
-    depends_on: [redis, mongo]
+    depends_on:
+      redis: {condition: service_healthy}
+      mongo: {condition: service_healthy}
     restart: unless-stopped
 
-  node3-queries:                                       # NŒUD 3 : requêtes KPI (à la demande)
+  node3-queries:                         # NODE 3: KPI queries (on demand)
     build: .
     command: ["python", "node3_queries.py"]
     environment: *pipeline-env
-    depends_on: [mongo]
+    depends_on:
+      mongo: {condition: service_healthy}
     profiles: ["tools"]
 
-  # ---------------- Données simulées (optionnel) ----------------
+  # ---------------- Simulated turbines ----------------
   generator:
     build: .
     command: ["python", "generator.py", "--interval", "0.2", "--sim-step-min", "15"]
     environment: *pipeline-env
-    depends_on: [mosquitto]
-    profiles: ["demo"]
+    depends_on:
+      node1-ingest: {condition: service_started}
+      mosquitto: {condition: service_healthy}
+    restart: unless-stopped
+
+  # ---------------- Tests (separate database, never touches real data) ----------------
+  tests:
+    build: {context: ., target: test}
+    environment:
+      TEST_REDIS_URL: redis://redis:6379/15
+      TEST_MONGO_URI: mongodb://mongo:27017
+      REQUIRE_SERVICES: "1"
+    depends_on:
+      redis: {condition: service_healthy}
+      mongo: {condition: service_healthy}
+    profiles: ["tools"]
 
 volumes:
   redis_data:

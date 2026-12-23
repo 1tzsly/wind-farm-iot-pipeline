@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="564" height="588" viewBox="0 0 564 588" font-family="Consolas, Menlo, 'DejaVu Sans Mono', monospace" font-size="14">
+<rect width="564" height="588" rx="10" fill="#0d1117"/>
+<circle cx="24" cy="20" r="6" fill="#ff5f56"/>
+<circle cx="44" cy="20" r="6" fill="#ffbd2e"/>
+<circle cx="64" cy="20" r="6" fill="#27c93f"/>
+<text x="282.0" y="25" fill="#8b949e" text-anchor="middle">KPI 3 and 4</text>
+<text x="24" y="66" fill="#79c0ff" textLength="436.8" xml:space="preserve">=== 3. Energy produced per turbine per day (kWh) ===</text>
+<text x="24" y="86" fill="#e6edf3" textLength="344.4" xml:space="preserve">turbine  day         energy kWh  readings</text>
+<text x="24" y="106" fill="#e6edf3" textLength="344.4" xml:space="preserve">-------  ----------  ----------  --------</text>
+<text x="24" y="126" fill="#e6edf3" textLength="294.0" xml:space="preserve">T101     2027-01-01  1,583.82    96</text>
+<text x="24" y="146" fill="#e6edf3" textLength="294.0" xml:space="preserve">T101     2027-01-02  4,168.26    96</text>
+<text x="24" y="166" fill="#e6edf3" textLength="294.0" xml:space="preserve">T101     2027-01-03  1,481.43    96</text>
+<text x="24" y="186" fill="#e6edf3" textLength="294.0" xml:space="preserve">T101     2027-01-04  6,440.19    96</text>
+<text x="24" y="206" fill="#e6edf3" textLength="285.6" xml:space="preserve">T101     2027-01-05  263.10      4</text>
+<text x="24" y="226" fill="#e6edf3" textLength="294.0" xml:space="preserve">T102     2027-01-01  3,319.45    96</text>
+<text x="24" y="246" fill="#e6edf3" textLength="294.0" xml:space="preserve">T102     2027-01-02  2,815.41    96</text>
+<text x="24" y="266" fill="#e6edf3" textLength="294.0" xml:space="preserve">T102     2027-01-03  3,428.35    96</text>
+<text x="24" y="286" fill="#e6edf3" textLength="294.0" xml:space="preserve">T102     2027-01-04  964.92      96</text>
+<text x="24" y="306" fill="#e6edf3" textLength="285.6" xml:space="preserve">T102     2027-01-05  267.13      4</text>
+<text x="24" y="326" fill="#e6edf3" textLength="294.0" xml:space="preserve">T103     2027-01-01  2,779.49    96</text>
+<text x="24" y="346" fill="#e6edf3" textLength="294.0" xml:space="preserve">T103     2027-01-02  3,394.21    96</text>
+<text x="24" y="366" fill="#e6edf3" textLength="294.0" xml:space="preserve">T103     2027-01-03  3,239.32    96</text>
+<text x="24" y="386" fill="#e6edf3" textLength="294.0" xml:space="preserve">T103     2027-01-04  1,658.63    96</text>
+<text x="24" y="406" fill="#e6edf3" textLength="285.6" xml:space="preserve">T103     2027-01-05  113.08      4</text>
+<text x="24" y="446" fill="#79c0ff" textLength="319.2" xml:space="preserve">=== 4. Total exported energy (kWh) ===</text>
+<text x="24" y="466" fill="#e6edf3" textLength="159.6" xml:space="preserve">turbine  energy kWh</text>
+<text x="24" y="486" fill="#e6edf3" textLength="159.6" xml:space="preserve">-------  ----------</text>
+<text x="24" y="506" fill="#e6edf3" textLength="151.2" xml:space="preserve">T101     13,936.80</text>
+<text x="24" y="526" fill="#e6edf3" textLength="151.2" xml:space="preserve">T102     10,795.26</text>
+<text x="24" y="546" fill="#e6edf3" textLength="151.2" xml:space="preserve">T103     11,184.73</text>
+<text x="24" y="566" fill="#e6edf3" textLength="210.0" xml:space="preserve">FARM TOTAL: 35,916.79 kWh</text>
+</svg>

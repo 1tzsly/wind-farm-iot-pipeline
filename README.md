@@ -1,181 +1,234 @@
-# Pipeline IoT d'un parc éolien : MQTT → Redis Streams → MongoDB
+# Wind Farm IoT Pipeline: MQTT → Redis Streams → MongoDB
 
-> **English summary.** A small IoT data pipeline for a 3-turbine wind farm. Turbines publish JSON over MQTT (Mosquitto);
-> an ingestion node flattens the nested messages, replaces missing values with null and writes them into **Redis Streams** (one stream per turbine);
-> a storage node consumes them with a consumer group and persists them in **MongoDB**; a query node computes
-> four KPIs (average wind speed, production efficiency, daily energy, total exported energy) with aggregation pipelines.
-> Three logical nodes, runnable with Docker Compose. Academic project (NoSQL module, OFPPT/CMC), synthetic data.
+A containerised streaming pipeline for a 3-turbine wind farm. Simulated turbines publish JSON over MQTT,
+an ingestion service cleans it into **Redis Streams**, a storage service persists it to **MongoDB** through a
+**consumer group**, and aggregation pipelines compute four production KPIs.
 
-## Objectif
+`Python` · `MQTT (Mosquitto)` · `Redis Streams` · `MongoDB` · `Docker Compose` · `pytest`
 
-Simuler la chaîne de données d'un parc de 3 éoliennes (T101, T102, T103) avec des bases **NoSQL** uniquement
-(pas de Kafka ni de Spark), et en tirer 4 indicateurs :
+```bash
+docker compose up --build
+```
 
-1. vitesse moyenne du vent par éolienne et par unité de temps ;
-2. efficacité de production (puissance ÷ vitesse du vent) ;
-3. énergie produite par jour et par éolienne ;
-4. énergie totale exportée depuis le début.
+Academic project (NoSQL module, OFPPT/CMC). All data is synthetic.
+
+## Highlights
+
+- **No data loss when storage goes down:** messages wait in Redis and are acknowledged (`XACK`) only after MongoDB has the write.
+- **Idempotent writes:** the Redis entry id is part of the MongoDB `_id`, so a replayed message cannot be stored twice.
+- **Self-healing consumer:** recreates missing streams and groups (`MKSTREAM`), retries with backoff, and reclaims messages left by a dead consumer (`XAUTOCLAIM`).
+- **Clean data:** nested JSON is flattened; `null`, `NaN`, `Infinity` and unreadable values become `null`, while `0` stays `0`.
+- **Tested:** unit tests for cleaning, integration tests on real Redis and MongoDB with hand-checked KPI values.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  T1[T101] & T2[T102] & T3[T103] -->|JSON via MQTT| B[(Mosquitto)]
-  B --> N1["NŒUD 1 · Ingestion<br/>aplatissement + nettoyage"]
-  N1 -->|XADD| R[("Redis Streams<br/>wind:T101 · wind:T102 · wind:T103")]
-  R -->|XREADGROUP · XACK| N2["NŒUD 2 · Stockage"]
-  N2 -->|insert_one| M[("MongoDB<br/>wind_farm.readings")]
-  M --> N3["NŒUD 3 · Requêtes KPI"]
+    subgraph Turbines
+        T1[T101]
+        T2[T102]
+        T3[T103]
+    end
+    T1 & T2 & T3 -- "JSON / MQTT" --> B((Mosquitto))
+    B --> N1["Node 1: ingestion<br/>flatten and clean"]
+    N1 -- XADD --> R[("Redis Streams<br/>one per turbine")]
+    R -- XREADGROUP --> N2["Node 2: storage"]
+    N2 -- insert --> M[("MongoDB<br/>wind_farm.readings")]
+    N2 -. "XACK after the write" .-> R
+    M --> N3["Node 3: KPI queries<br/>aggregation pipelines"]
 ```
 
-| Nœud | Fichier | Rôle unique |
+| Node | File | Responsibility |
 |---|---|---|
-| 1 · Ingestion | `src/node1_ingest.py` | reçoit les messages MQTT, aplatit le JSON imbriqué et renomme les champs, remplace les valeurs manquantes par `null`, dépose dans le stream de l'éolienne |
-| 2 · Stockage | `src/node2_store.py` | lit les streams (groupe de consommateurs), écrit dans MongoDB, acquitte |
-| 3 · Requêtes | `src/node3_queries.py` | calcule les 4 KPI par agrégation MongoDB |
+| 1. Ingestion | [`src/node1_ingest.py`](src/node1_ingest.py) | Subscribe to MQTT, flatten and clean, append to the turbine's stream |
+| 2. Storage | [`src/node2_store.py`](src/node2_store.py) | Consume the streams as a group, write to MongoDB, acknowledge |
+| 3. Analytics | [`src/node3_queries.py`](src/node3_queries.py) | Compute the four KPIs |
 
-**Répartition des données.** La clé de partition est l'identifiant de l'éolienne : un stream Redis par turbine
-(`wind:T101`, `wind:T102`, `wind:T103`). Les rôles sont aussi répartis entre trois nœuds indépendants qui ne
-communiquent que par Redis et MongoDB. C'est une répartition **logique** : il n'y a pas de vrai cluster (non exigé).
+The turbine id is the partition key (`wind:T101`, `wind:T102`, `wind:T103`). The three nodes share nothing but
+Redis and MongoDB. This is a logical distribution on one host, not a multi-machine cluster.
 
-## Choix techniques
+## Quick start
 
-- **Redis Streams plutôt que Pub/Sub.** Pub/Sub est « tire et oublie » : un message envoyé quand personne n'écoute est perdu.
-  Un stream conserve les messages, permet les groupes de consommateurs et l'acquittement (`XACK`) : si le nœud de stockage
-  s'arrête, il reprend là où il s'était arrêté.
-- **MongoDB pour le long terme.** Les mesures sont déjà du JSON : un document = une mesure, sans transformation.
-  Schéma souple et pipeline d'agrégation adaptés aux 4 KPI. Cassandra conviendrait aussi aux séries temporelles,
-  mais serait plus lourd à installer et à expliquer pour ce volume.
-- **Modèle de données.** Un document par mesure, avec une vraie date `ts` (nécessaire pour grouper par heure ou par jour).
-  Index composé `{turbine_id: 1, ts: -1}` : il sert les requêtes par éolienne, les périodes et les « dernières mesures ».
-- **Idempotence.** `_id = "<stream>:<id Redis>"` : si un message est rejoué après un crash, MongoDB refuse le doublon.
-- **Mise au propre (nœud 1).** Le message du formateur est imbriqué et ses champs ont des noms pénibles à requêter
-  (`"Wind speed (m/s)"`, `"# Date and time"`...). Le nœud 1 l'aplatit et le renomme (`FIELD_MAP` dans `src/common.py`) :
-  le reste du pipeline ne manipule que `turbine_id`, `row`, `timestamp`, `wind_speed`, `power_kw`, `energy_kwh`.
-  Les valeurs manquantes (`null`, mais aussi `NaN` ou `"NaN"` au cas où) deviennent `null`. `$avg` et `$sum` ignorent les `null`.
-  Le zéro n'est jamais confondu avec une valeur manquante.
+Requirement: Docker Desktop (or Docker Engine with Compose v2).
 
-## Le format réel des messages (scripts du formateur)
+```bash
+git clone https://github.com/1tzsly/wind-farm-nosql-pipeline.git
+cd wind-farm-nosql-pipeline
+docker compose up --build
+```
+
+That starts the broker, both databases, nodes 1 and 2, and the turbine simulator (one simulated day every 20 s).
+Then, in a second terminal:
+
+```bash
+docker compose run --rm node3-queries                              # KPI 1 per hour
+docker compose run --rm node3-queries python node3_queries.py --unit day
+docker compose run --rm --build tests                              # test suite
+docker compose down                                                # add -v to erase the data
+```
+
+<details>
+<summary><b>Troubleshooting</b></summary>
+
+- **`port 1883 ... bind` error:** a local Mosquitto service already uses the port. Choose another host port
+  (PowerShell: `$env:MQTT_HOST_PORT = "18830"`, bash: `export MQTT_HOST_PORT=18830`). `REDIS_HOST_PORT` and
+  `MONGO_HOST_PORT` work the same way.
+- **`invalid file request Dockerfile` on Windows:** the folder is synced by OneDrive (common for Desktop and
+  Documents). Clone the project outside OneDrive, for example `C:\dev`.
+
+</details>
+
+## Data flow, step by step
+
+**1. MQTT message** published on `wind/turbine/data/T101`. Names contain spaces, brackets and `#`, and the
+measurements are nested:
+
+![Raw MQTT message](docs/images/mqtt-message.svg)
+
+**2. Redis stream entry** after node 1: flat, renamed, with missing values as `null`.
 
 ```json
-{ "turbine_id": "T101", "# row": 7,
-  "data": { "# Date and time": "2026-11-28 14:03:22.123", "Wind speed (m/s)": 5.123,
-            "Energy Export (kWh)": 12.3, "Power (kW)": 49.2 } }
+{"turbine_id": "T101", "row": 1, "timestamp": "2027-01-01 00:15:00.000",
+ "wind_speed": null, "power_kw": null, "energy_kwh": 0.0,
+ "received_at": "2026-12-23T13:40:46.496019+00:00"}
 ```
 
-Ce que l'analyse du code des scripts montre, et ce que le pipeline en fait :
+**3. MongoDB document** after node 2: one document per reading, with a real date `ts` and a deterministic `_id`.
 
-| Constat | Conséquence dans le projet |
+![Documents in MongoDB Compass](docs/images/mongodb-documents.png)
+
+| Field | Meaning |
 |---|---|
-| Les valeurs manquantes sont de vrais `null` JSON (pas `NaN`) : vent ≈ 2–8 %, puissance un peu plus (elle est `null` quand le vent l'est) | nettoyage → `null` ; les agrégations les ignorent ; comptées dans le contrôle qualité |
-| `Energy Export (kWh)` = puissance × 0,25 : c'est l'énergie **par mesure** (un message ≈ 15 minutes), **pas un compteur cumulatif** | KPI 3 et 4 = **sommes** de `energy_kwh` |
-| L'énergie vaut `0` (jamais `null`) quand la puissance est absente ou négative | les KPI 3 et 4 sont légèrement sous-estimés : à mentionner |
-| ≈ 8 % de puissances **négatives** (anomalies, jusqu'à environ −17 kW) | stockées telles quelles ; exclues du KPI 2 (ce n'est pas de la production) |
-| Horodatage local, sans fuseau, avec millisecondes | converti en vraie date `ts`, traité comme UTC : jours et heures restent ceux écrits par le générateur |
-| 1 message par seconde et par éolienne, avec l'heure réelle | en direct, tout tient dans une seule journée ; pour voir plusieurs jours, utiliser `generator.py --sim-step-min 15` |
+| `wind_speed` | m/s |
+| `power_kw` | kW, can be negative (idle turbine or anomaly) |
+| `energy_kwh` | energy of this 15-minute reading (power × 0.25 h), not a cumulative meter |
+| `ts` | timestamp as a date; source times have no timezone and are treated as UTC |
 
-## Structure
+## KPIs and aggregation pipelines
 
+Full code: [`src/node3_queries.py`](src/node3_queries.py), also available for `mongosh` in
+[`docs/queries.mongosh.js`](docs/queries.mongosh.js). `$avg` and `$sum` skip `null` values.
+
+### KPI 1: average wind speed per turbine and hour (or day)
+
+```js
+[ { $group: { _id: { turbine: "$turbine_id",
+                     period: { $dateToString: { format: "%Y-%m-%d %H:00", date: "$ts" } } },
+              avg_wind: { $avg: "$wind_speed" }, readings: { $sum: 1 } } },
+  { $sort: { "_id.turbine": 1, "_id.period": 1 } } ]
 ```
-src/common.py          configuration, nettoyage, dates, connexions avec réessais
-src/generator.py       simulateur d'éoliennes, même format de message que les scripts du formateur
-src/node1_ingest.py    nœud 1
-src/node2_store.py     nœud 2
-src/node3_queries.py   nœud 3
-docs/queries.mongosh.js   les 4 requêtes en mongosh
-docker-compose.yml · Dockerfile · mosquitto.conf
+
+### KPI 2: production efficiency (power ÷ wind speed)
+
+```js
+[ { $match: { wind_speed: { $gt: 0 }, power_kw: { $gt: 0 } } },   // no division by zero, real production only
+  { $group: { _id: "$turbine_id",
+              efficiency: { $avg: { $divide: ["$power_kw", "$wind_speed"] } }, readings: { $sum: 1 } } },
+  { $sort: { _id: 1 } } ]
 ```
 
-## Démarrage rapide
+### KPI 3: energy produced per turbine and day
 
-### A. Tout avec Docker
+```js
+[ { $group: { _id: { turbine: "$turbine_id",
+                     day: { $dateToString: { format: "%Y-%m-%d", date: "$ts" } } },
+              energy_kwh: { $sum: "$energy_kwh" }, readings: { $sum: 1 } } },
+  { $sort: { "_id.turbine": 1, "_id.day": 1 } } ]
+```
 
-> ⚠️ La configuration Docker (`docker-compose.yml`, `Dockerfile`) est fournie à titre indicatif : elle n'a pas été testée de bout en bout.
-> Les modes B et C ci-dessous sont les plus sûrs.
+### KPI 4: total exported energy
+
+```js
+[ { $group: { _id: "$turbine_id", energy_kwh: { $sum: "$energy_kwh" } } },
+  { $sort: { _id: 1 } } ]      // the farm total is the sum of these rows
+```
+
+### Indexing
+
+A compound index `{turbine_id: 1, ts: -1}` serves queries filtered by turbine and date range. Each KPI accepts
+those filters, and the tests check with `explain` that the filtered pipelines use the index:
 
 ```bash
-docker compose up -d --build                 # Mosquitto, Redis, MongoDB, nœud 1, nœud 2
-docker compose up -d generator               # données simulées (1 jour simulé ≈ 20 s)
-docker compose logs -f node1-ingest node2-store
-docker compose run --rm node3-queries        # les 4 requêtes
-docker compose down                          # arrêt (les données restent dans les volumes ; -v pour les effacer)
+docker compose run --rm node3-queries python node3_queries.py --turbine T101 --since 2027-01-01 --until 2027-01-03
 ```
 
-### B. Hybride : services dans Docker, scripts Python sur ta machine (idéal pour apprendre)
+Without a filter a KPI reads the whole history, so the index does not speed it up.
+
+![Compound index in MongoDB Compass](docs/images/mongodb-index.png)
+
+## Results
+
+Output from one run of the pipeline:
+
+![KPI 1 and 2](docs/images/kpi-wind-efficiency.svg)
+
+![KPI 3 and 4](docs/images/kpi-energy.svg)
+
+## Fault tolerance
+
+Stop the storage node while turbines keep publishing, then start it again:
+
+![Stopping and restarting node 2](docs/images/fault-tolerance.svg)
+
+The consumer group keeps track of what has been processed:
+
+![Redis consumer group state](docs/images/redis-group.svg)
+
+## Tests
 
 ```bash
-docker compose up -d mosquitto redis mongo
-python -m venv .venv && source .venv/bin/activate      # Windows : .venv\Scripts\activate
+docker compose run --rm --build tests
+```
+
+| File | Covers |
+|---|---|
+| [`tests/test_cleaning.py`](tests/test_cleaning.py) | Flattening, missing and invalid values, timestamp formats, rejected messages |
+| [`tests/test_streams.py`](tests/test_streams.py) | Consumer groups, `XACK`, duplicates, MongoDB outage, dead consumer, unusable entries |
+| [`tests/test_kpi_pipelines.py`](tests/test_kpi_pipelines.py) | The four KPIs against hand-computed values, date filters, index usage |
+
+Integration tests use a throwaway database and their own stream prefix, so they never touch pipeline data.
+Without Docker: `pip install -r requirements-dev.txt` then `pytest` (integration tests are skipped when Redis
+and MongoDB are not reachable).
+
+## Design decisions
+
+- **Redis Streams rather than Pub/Sub.** Pub/Sub drops messages nobody is listening to. A stream keeps them and
+  supports consumer groups and acknowledgements.
+- **MongoDB for storage.** Readings are already JSON, the schema can evolve, and the aggregation framework covers
+  all four KPIs.
+- **Redis as a buffer, not an archive.** Streams are capped at about 100,000 entries each (`STREAM_MAXLEN`);
+  an outage long enough to exceed that loses the oldest messages.
+
+## Limitations and next steps
+
+- MQTT uses QoS 0 and an anonymous broker (bound to `127.0.0.1`): messages sent while node 1 is down are lost.
+  Next step: QoS 1, persistent sessions and authentication.
+- Single Redis and MongoDB instances, without replication or sharding.
+- The source sets energy to 0 when power is missing, so KPI 3 and 4 slightly underestimate.
+- Restarting the simulator replays the same simulated dates, which adds readings to those days.
+  Run `docker compose down -v` for a clean demo.
+- Ideas: a MongoDB time-series collection, TTL expiry, a Grafana dashboard, CI with GitHub Actions.
+
+## Running without Docker
+
+Install Mosquitto, Redis (on Windows: Memurai, WSL2 or Docker) and MongoDB, then:
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate          # Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
 cd src
-python node1_ingest.py                                  # terminal 1
-python node2_store.py                                   # terminal 2
+python node1_ingest.py          # terminal 1
+python node2_store.py           # terminal 2
 python generator.py --interval 0.2 --sim-step-min 15    # terminal 3
-python node3_queries.py                                 # terminal 4
+python node3_queries.py         # terminal 4
 ```
 
-### C. Sans Docker (comme en classe)
-
-Installer Mosquitto, Redis et MongoDB, puis lancer les scripts comme en B. Redis n'a pas de version Windows officielle :
-utiliser WSL2 ou Docker pour Redis.
-
-### Utiliser les scripts du formateur à la place du simulateur
-
-Ils sont déjà supportés (même topics `wind/turbine/data/T101..T103`, même format). Dans le même environnement :
-
-```bash
-pip install numpy "paho-mqtt<2"      # leurs scripts ont besoin de numpy, et de paho-mqtt 1.x
-python Turibne_101_Data_Generator.py # un terminal par éolienne (101, 102, 103)
-```
-
-Pourquoi `paho-mqtt<2` : leurs scripts appellent `mqtt.Client()` sans argument, ce qui plante avec paho-mqtt 2.x
-(`ValueError: Unsupported callback API version`). Mes scripts fonctionnent avec les deux versions.
-Avec Docker, les scripts du formateur lancés sur ta machine publient sur `localhost:1883`, que le conteneur Mosquitto expose.
-Avec un autre format de message : ajoute ou modifie une ligne de `FIELD_MAP` dans `src/common.py` (et `TURBINES`, `MQTT_TOPIC` si besoin).
-
-## Les 4 requêtes
-
-`python src/node3_queries.py | tee docs/resultats.txt` (ou `docs/queries.mongosh.js` dans mongosh).
-
-| KPI | Méthode |
-|---|---|
-| 1. Vent moyen par éolienne et par heure | `$group` par `{turbine, heure}` avec `$avg`, date formatée par `$dateToString` |
-| 2. Efficacité de production | `$match` vent > 0 et puissance > 0 (pas de division par zéro, pas d'anomalie négative), puis `$avg` de `puissance / vent` |
-| 3. Énergie quotidienne | `$group` par `{turbine, jour}` avec `$sum` de `energy_kwh` (énergie par mesure) |
-| 4. Énergie totale exportée | `$sum` de `energy_kwh` par éolienne, puis total du parc |
-
-Le script affiche aussi un **contrôle qualité** (nombre de `null`, de puissances négatives) : utile à montrer à l'oral.
-
-## Résultats
-
-Sortie de `python src/node3_queries.py` après quelques minutes de données :
+## Project structure
 
 ```text
-(colle ici ta sortie)
+src/            common.py, generator.py, node1_ingest.py, node2_store.py, node3_queries.py
+tests/          unit and integration tests
+docs/           mongosh queries and README images
+docker-compose.yml, Dockerfile, mosquitto.conf
 ```
-
-Captures d'écran : dossier `docs/screenshots/`.
-
-## Démonstrations utiles
-
-```bash
-# Répartition : un stream par éolienne
-docker compose exec redis redis-cli XLEN wind:T101
-# Tolérance aux pannes : on coupe le nœud 2, Redis garde les messages, MongoDB rattrape ensuite
-docker compose stop node2-store
-docker compose exec redis redis-cli XINFO GROUPS wind:T101       # le retard (lag) augmente
-docker compose start node2-store
-docker compose exec -T mongo mongosh --quiet --eval 'db.getSiblingDB("wind_farm").readings.countDocuments({})'
-# Deuxième consommateur dans le même groupe : Redis se partage les messages
-CONSUMER_NAME=node2b python src/node2_store.py
-docker compose exec redis redis-cli XINFO CONSUMERS wind:T101 storage
-```
-
-## Limites et pistes d'amélioration
-
-- Une seule instance de Redis et de MongoDB : pas de réplication ni de sharding. Piste : sharder MongoDB sur `turbine_id`.
-- MQTT en QoS 0 et broker anonyme : si le nœud 1 est arrêté, les messages sont perdus. Piste : QoS 1, sessions persistantes, authentification.
-- Les horodatages du formateur n'ont pas de fuseau : ils sont traités comme UTC, donc les « jours » sont les dates écrites par le générateur.
-- Source : l'énergie est mise à 0 quand la puissance manque, ce qui sous-estime légèrement les KPI 3 et 4 (non corrigeable côté pipeline sans inventer de données).
-- Piste : collection *time series* MongoDB (5.0+), expiration (TTL) des anciennes données, tableau de bord Grafana.
-- Les données sont synthétiques.
