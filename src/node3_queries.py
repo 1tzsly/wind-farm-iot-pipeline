@@ -130,7 +130,7 @@ def report(col, unit="hour", **filters):
     efficiency = [(d["_id"], d["efficiency"], d["readings"])
                   for d in col.aggregate(pipeline_efficiency(**filters))]
     daily = [(d["_id"]["turbine"], d["_id"]["day"], d["energy_kwh"], d["estimated_kwh"],
-              f"{d['known'] / d['readings']:.0%}", d["readings"],
+              f"{d['known'] / c.READINGS_PER_DAY:.0%}", d["readings"],
               f"{d['energy_kwh'] / (d['known'] * c.MAX_KWH_PER_READING):.0%}" if d["known"] else "-")
              for d in col.aggregate(pipeline_daily_energy(**filters))]
     total = [(d["_id"], d["energy_kwh"], d["estimated_kwh"])

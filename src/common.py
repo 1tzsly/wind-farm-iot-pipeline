@@ -28,6 +28,7 @@ RETENTION_DAYS = int(os.getenv("RETENTION_DAYS", "90"))     # 0 = keep readings 
 
 # 2,000 kW rated power x 0.25 h: the most one 15-minute reading can produce
 MAX_KWH_PER_READING = 500
+READINGS_PER_DAY = 96          # one reading every 15 minutes
 
 # ---------------------------------------------------------------------------
 # Data distribution: ONE Redis stream per turbine (partition key = turbine_id)
