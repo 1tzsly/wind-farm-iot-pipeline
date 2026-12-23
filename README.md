@@ -4,7 +4,7 @@ A containerised streaming pipeline for a 3-turbine wind farm. Simulated turbines
 an ingestion service cleans it into **Redis Streams**, a storage service persists it to **MongoDB** through a
 **consumer group**, and aggregation pipelines compute four production KPIs.
 
-[![CI](https://github.com/1tzsly/wind-farm-nosql-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/1tzsly/wind-farm-nosql-pipeline/actions/workflows/ci.yml)
+[![CI](https://github.com/1tzsly/wind-farm-iot-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/1tzsly/wind-farm-iot-pipeline/actions/workflows/ci.yml)
 
 `Python` · `MQTT (Mosquitto)` · `Redis Streams + Sentinel` · `MongoDB replica set` · `Streamlit` · `Docker Compose` · `pytest`
 
@@ -73,8 +73,8 @@ Redis and MongoDB. This is a logical distribution on one host, not a multi-machi
 Requirement: Docker Desktop (or Docker Engine with Compose v2).
 
 ```bash
-git clone https://github.com/1tzsly/wind-farm-nosql-pipeline.git
-cd wind-farm-nosql-pipeline
+git clone https://github.com/1tzsly/wind-farm-iot-pipeline.git
+cd wind-farm-iot-pipeline
 docker compose up --build
 ```
 
