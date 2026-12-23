@@ -1,5 +1,5 @@
 """Integration tests: the four aggregation pipelines on a real MongoDB, with hand-checked values."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -90,6 +90,12 @@ def test_kpi3_day_without_any_known_energy(col):
         "_id": {"turbine": "T101", "day": "2027-01-01"},
         "energy_kwh": 0, "average": None, "known": 0, "readings": 2, "estimated_kwh": 0}]
     assert "0%" in q.report(col)
+
+
+def test_report_coverage_counts_the_readings_that_never_arrived(col):
+    col.insert_many([reading("T101", at(1, 0) + timedelta(minutes=15 * i), 5.0, 400.0, 100.0) for i in range(48)])
+    row = next(line for line in q.report(col).splitlines() if line.startswith("T101     2027-01-01  "))
+    assert row.split()[-3:] == ["50%", "48", "20%"]          # coverage, readings, capacity factor
 
 
 def test_kpi4_estimates_day_by_day(col):
