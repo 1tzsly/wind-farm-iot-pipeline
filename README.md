@@ -28,20 +28,36 @@ Academic project (NoSQL module, OFPPT/CMC). All data is synthetic.
 
 ```mermaid
 flowchart TB
-    subgraph Turbines
-        T1[T101]
-        T2[T102]
-        T3[T103]
+    T["Turbines T101, T102, T103<br/>simulator"]
+    B(["Mosquitto broker<br/>logins, topic permissions, queue on disk"])
+    N1["Node 1: ingestion<br/>validate, flatten, clean"]
+    subgraph R["Redis Streams, one per turbine"]
+        direction LR
+        S1[("wind:T101")] ~~~ S2[("wind:T102")] ~~~ S3[("wind:T103")]
     end
-    T1 & T2 & T3 -- "JSON / MQTT" --> B((Mosquitto))
-    B --> N1["Node 1: ingestion<br/>flatten and clean"]
-    N1 -- XADD --> R[("Redis Streams<br/>one per turbine")]
-    R -- XREADGROUP --> N2["Node 2: storage"]
-    N2 -- insert --> M[("MongoDB<br/>wind_farm.readings")]
-    N2 -. "XACK after the write" .-> R
-    M --> N3["Node 3: KPI queries<br/>aggregation pipelines"]
-    M --> D["Dashboard<br/>Streamlit"]
+    N2["Node 2: storage<br/>consumer group"]
+    M[("MongoDB<br/>wind_farm.readings")]
+    N3["Node 3: KPI queries<br/>command line"]
+    D["Dashboard<br/>Streamlit"]
+
+    T -- "JSON over MQTT, QoS 1" --> B
+    B -- "wind/turbine/data/#" --> N1
+    N1 -- "XADD" --> R
+    R -- "XREADGROUP" --> N2
+    N2 -- "insert, one _id per reading" --> M
+    M -- "4 aggregation pipelines" --> N3 & D
+    N1 -. "acknowledge after XADD" .-> B
+    N2 -. "XACK after the insert" .-> R
+
+    classDef device fill:#fff3d6,stroke:#c98500,color:#3d2900
+    classDef service fill:#dcebff,stroke:#2f6fbf,color:#0b2545
+    classDef store fill:#dff5e3,stroke:#2e8b57,color:#0d3320
+    class T,B device
+    class N1,N2,N3,D service
+    class S1,S2,S3,M store
 ```
+
+Solid arrows carry data, dashed arrows are acknowledgements: each hop confirms a message only once the next one has it.
 
 | Node | File | Responsibility |
 |---|---|---|
@@ -72,6 +88,8 @@ docker compose run --rm --build tests                              # test suite
 docker compose down                                                # add -v to erase the data
 ```
 
+Something not working? See [Troubleshooting](#troubleshooting).
+
 <details>
 <summary><b>Configuration</b></summary>
 
@@ -81,29 +99,67 @@ and `RETENTION_DAYS` sets how long readings are kept (90 by default, 0 = forever
 
 </details>
 
-<details>
-<summary><b>Troubleshooting</b></summary>
+## Sample MQTT payloads
 
-- **`port 1883 ... bind` error:** a local Mosquitto service already uses the port. Choose another host port
-  (PowerShell: `$env:MQTT_HOST_PORT = "18830"`, bash: `export MQTT_HOST_PORT=18830`). `REDIS_HOST_PORT` and
-  `MONGO_HOST_PORT` work the same way.
-- **`invalid file request Dockerfile` on Windows:** the folder is synced by OneDrive (common for Desktop and
-  Documents). Clone the project outside OneDrive, for example `C:\dev`.
+One JSON message per turbine and 15-minute interval, published on `wind/turbine/data/<turbine id>`. Names contain
+spaces, brackets and `#`, and the measurements are nested, so node 1 renames and flattens them.
 
-</details>
+A normal reading:
+
+```json
+{
+  "turbine_id": "T101",
+  "# row": 1,
+  "data": {
+    "# Date and time": "2026-06-01 00:15:00.000",
+    "Wind speed (m/s)": 10.0,
+    "Energy Export (kWh)": 250.0,
+    "Power (kW)": 1000.0
+  }
+}
+```
+
+A sensor gap (the source reports 0 kWh, although the energy is unknown), then an idle turbine drawing power:
+
+```json
+{"turbine_id": "T101", "# row": 2, "data": {"# Date and time": "2026-06-01 00:30:00.000", "Wind speed (m/s)": null, "Energy Export (kWh)": 0.0, "Power (kW)": null}}
+{"turbine_id": "T101", "# row": 3, "data": {"# Date and time": "2026-06-01 01:00:00.000", "Wind speed (m/s)": 4.0, "Energy Export (kWh)": 0.0, "Power (kW)": -8.0}}
+```
+
+To publish one yourself while the stack is running (bash):
+
+```bash
+docker compose exec mosquitto mosquitto_pub -u turbine -P turbine-local-demo -q 1 -t wind/turbine/data/T101 \
+  -m '{"turbine_id": "T101", "# row": 1, "data": {"# Date and time": "2026-06-01 00:15:00.000", "Wind speed (m/s)": 10.0, "Energy Export (kWh)": 250.0, "Power (kW)": 1000.0}}'
+docker compose run --rm node3-queries python node3_queries.py --until 2026-06-03
+```
+
+What happens to a message that is not a normal reading:
+
+| Message | Result |
+|---|---|
+| Field absent, `null`, `"NaN"`, empty or unreadable | Stored, with `null` for that field |
+| Power absent | Stored, with `null` for energy too |
+| Negative power | Stored, left out of KPI 2 |
+| Timestamp absent or unreadable | Stored, dated by its reception time |
+| `turbine_id` absent or different from the topic | Stored, the topic decides |
+| Unknown extra field | Stored without that field |
+| Same turbine and timestamp as an earlier message | Ignored as a duplicate |
+| Malformed JSON, or JSON that is not an object | Rejected and logged by node 1 |
+| Topic of an unknown turbine | Rejected and logged by node 1 |
+| JSON that MongoDB cannot store (invalid Unicode, nested over 180 levels) | Rejected and logged by node 2 |
+
+Rejected messages are acknowledged, so they never block the ones behind them.
 
 ## Data flow, step by step
 
-**1. MQTT message** published on `wind/turbine/data/T101`. Names contain spaces, brackets and `#`, and the
-measurements are nested:
+**1. MQTT message**, as above.
 
-![Raw MQTT message](docs/images/mqtt-message.svg)
-
-**2. Redis stream entry** after node 1: flat, renamed, with missing values as `null`.
+**2. Redis stream entry** after node 1 (here, the sensor gap): flat, renamed, with unknown values as `null`.
 
 ```json
-{"turbine_id": "T101", "row": 1, "timestamp": "2027-01-01 00:15:00.000",
- "wind_speed": null, "power_kw": null, "energy_kwh": 0.0,
+{"turbine_id": "T101", "row": 2, "timestamp": "2026-06-01 00:30:00.000",
+ "wind_speed": null, "power_kw": null, "energy_kwh": null,
  "received_at": "2026-12-23T13:40:46.496019+00:00"}
 ```
 
@@ -123,6 +179,18 @@ measurements are nested:
 Full code: [`src/node3_queries.py`](src/node3_queries.py), also available for `mongosh` in
 [`docs/queries.mongosh.js`](docs/queries.mongosh.js). `$avg` and `$sum` skip `null` values.
 
+The results below come from these six readings. [`tests/test_end_to_end.py`](tests/test_end_to_end.py) sends them
+through the whole pipeline and checks every number.
+
+| turbine | ts | wind (m/s) | power (kW) | energy (kWh) | |
+|---|---|---|---|---|---|
+| T101 | 2026-06-01 00:00 | 5 | 200 | 50 | |
+| T101 | 2026-06-01 00:15 | 10 | 1000 | 250 | |
+| T101 | 2026-06-01 00:30 | `null` | `null` | `null` | sensor gap |
+| T101 | 2026-06-01 01:00 | 4 | -8 | 0 | idle |
+| T101 | 2026-06-02 00:00 | 6 | 240 | 60 | |
+| T102 | 2026-06-01 00:00 | 8 | 720 | 180 | |
+
 ### KPI 1: average wind speed per turbine and hour (or day)
 
 ```js
@@ -132,32 +200,60 @@ Full code: [`src/node3_queries.py`](src/node3_queries.py), also available for `m
   { $sort: { "_id.turbine": 1, "_id.period": 1 } } ]
 ```
 
+1. `$group` makes one group per turbine and hour, by formatting `ts` without its minutes (`%Y-%m-%d` for days).
+2. `$sort` puts the periods of each turbine in order.
+
+| turbine | hour | avg_wind | readings | |
+|---|---|---|---|---|
+| T101 | 2026-06-01 00:00 | 7.5 | 3 | (5 + 10) / 2: the gap is counted as a reading, not as 0 m/s |
+| T101 | 2026-06-01 01:00 | 4 | 1 | |
+| T101 | 2026-06-02 00:00 | 6 | 1 | |
+| T102 | 2026-06-01 00:00 | 8 | 1 | |
+
 ### KPI 2: production efficiency (power ÷ wind speed)
 
 ```js
-[ { $match: { wind_speed: { $gt: 0 }, power_kw: { $gt: 0 } } },   // no division by zero, real production only
+[ { $match: { wind_speed: { $gt: 0 }, power_kw: { $gt: 0 } } },
   { $group: { _id: "$turbine_id",
               efficiency: { $avg: { $divide: ["$power_kw", "$wind_speed"] } }, readings: { $sum: 1 } } },
   { $sort: { _id: 1 } } ]
 ```
+
+1. `$match` keeps real production only. It drops the gap and the idle reading, and rules out a division by zero.
+2. `$group` computes the ratio of each reading, then averages the ratios per turbine.
+3. `$sort` orders by turbine.
+
+| turbine | efficiency (kW per m/s) | readings | |
+|---|---|---|---|
+| T101 | 60 | 3 | (200/5 + 1000/10 + 240/6) / 3 |
+| T102 | 90 | 1 | 720/8 |
 
 ### KPI 3: energy produced per turbine and day
 
 ```js
 [ { $group: { _id: { turbine: "$turbine_id",
                      day: { $dateToString: { format: "%Y-%m-%d", date: "$ts" } } },
-              energy_kwh: { $sum: "$energy_kwh" },       // measured
-              average: { $avg: "$energy_kwh" }, readings: { $sum: 1 } } },
+              energy_kwh: { $sum: "$energy_kwh" },
+              average: { $avg: "$energy_kwh" },
+              known: { $sum: { $cond: [{ $isNumber: "$energy_kwh" }, 1, 0] } },
+              readings: { $sum: 1 } } },
   { $set: { estimated_kwh: { $multiply: [{ $ifNull: ["$average", 0] }, "$readings"] } } },
   { $sort: { "_id.turbine": 1, "_id.day": 1 } } ]
 ```
 
-The source reports 0 kWh when power is missing. The pipeline stores `null` instead, then estimates each missing
-reading as that turbine's average for the day. `coverage` in the output shows how much was actually measured.
+1. `$group` makes one group per turbine and UTC day: the measured total, the average of the known readings, and how
+   many of the readings are known.
+2. `$set` estimates the full day as that average times all readings, so each gap counts as an average reading.
+   `$ifNull` covers a day without any known value.
+3. `$sort` orders by turbine and day.
+
+| turbine | day | energy_kwh | known / readings | estimated_kwh | |
+|---|---|---|---|---|---|
+| T101 | 2026-06-01 | 300 | 3 / 4 (75% coverage) | 400 | average 100 × 4 readings |
+| T101 | 2026-06-02 | 60 | 1 / 1 | 60 | |
+| T102 | 2026-06-01 | 180 | 1 / 1 | 180 | |
 
 ### KPI 4: total exported energy
-
-The KPI 3 daily groups, regrouped by turbine:
 
 ```js
 [ /* KPI 3 $group and $set */
@@ -165,6 +261,17 @@ The KPI 3 daily groups, regrouped by turbine:
               estimated_kwh: { $sum: "$estimated_kwh" } } },
   { $sort: { _id: 1 } } ]
 ```
+
+1. The KPI 3 stages produce one document per turbine and day.
+2. A second `$group` adds the days of each turbine. Estimating day by day first means that a gap on a windy day is
+   filled with a windy-day average.
+3. `$sort` orders by turbine. Node 3 adds the farm total.
+
+| turbine | energy_kwh | estimated_kwh | |
+|---|---|---|---|
+| T101 | 360 | 460 | 300 + 60, and 400 + 60 |
+| T102 | 180 | 180 | |
+| **Farm** | **540** | **640** | |
 
 ### Indexing
 
@@ -224,13 +331,53 @@ docker compose run --rm --build tests
 
 | File | Covers |
 |---|---|
-| [`tests/test_cleaning.py`](tests/test_cleaning.py) | Flattening, missing and invalid values, timestamp formats, rejected messages |
-| [`tests/test_streams.py`](tests/test_streams.py) | Consumer groups, `XACK`, duplicates, Redis and MongoDB outages, dead consumer, unusable entries |
-| [`tests/test_kpi_pipelines.py`](tests/test_kpi_pipelines.py) | The four KPIs against hand-computed values, gap estimates, date filters, index usage, TTL |
+| [`tests/test_cleaning.py`](tests/test_cleaning.py) | Malformed MQTT payloads, missing fields, cleaning, timestamp formats, MQTT acknowledgement order |
+| [`tests/test_streams.py`](tests/test_streams.py) | Consumer group recovery, `XACK`, duplicates, Redis and MongoDB outages, dead consumers, unusable entries |
+| [`tests/test_kpi_pipelines.py`](tests/test_kpi_pipelines.py) | The four KPIs against hand-computed values, gaps, empty data, filters, index usage, TTL, command line |
+| [`tests/test_end_to_end.py`](tests/test_end_to_end.py) | The worked example of this README, from MQTT payload to KPI |
+| [`tests/test_connections.py`](tests/test_connections.py) | Startup retries, Sentinel addresses, MQTT login |
 
 Integration tests use a throwaway database and their own stream prefix, so they never touch pipeline data.
-Without Docker: `pip install -r requirements-dev.txt` then `pytest` (integration tests are skipped when Redis
-and MongoDB are not reachable). GitHub Actions runs the suite and an end-to-end smoke test on every push.
+Without Docker: `pip install -r requirements-dev.txt`, then `ruff check .` and `pytest` (integration tests are
+skipped when Redis and MongoDB are not reachable). [GitHub Actions](.github/workflows/ci.yml) runs the linter, the
+full suite and an end-to-end smoke test on every push.
+
+## Troubleshooting
+
+Start with the state of the containers and the logs of the nodes:
+
+```bash
+docker compose ps -a
+docker compose logs --tail 20 node1-ingest node2-store
+```
+
+If readings do not arrive, check each hop in turn. The first one that shows nothing is where they stop:
+
+```bash
+docker compose exec mosquitto mosquitto_sub -u ingest -P ingest-local-demo -t 'wind/turbine/data/#' -C 1 -W 5   # broker
+docker compose exec redis redis-cli XINFO GROUPS wind:T101                                                      # stream
+docker compose exec mongo mongosh --quiet wind_farm --eval 'db.readings.countDocuments()'                       # database
+```
+
+In the `XINFO GROUPS` output, `lag` counts entries that node 2 has not read yet and `pending` those it has read but not
+acknowledged. Both return to 0 when it keeps up.
+
+| Symptom | Cause and fix |
+|---|---|
+| `failed to bind host port ... address already in use` | A local service uses the port. Choose another one: `export MQTT_HOST_PORT=18830` (PowerShell: `$env:MQTT_HOST_PORT = "18830"`). `REDIS_HOST_PORT`, `MONGO_HOST_PORT` and `DASHBOARD_HOST_PORT` work the same way. |
+| `invalid file request Dockerfile` on Windows | OneDrive syncs the folder (common for Desktop and Documents). Clone outside it, for example in `C:\dev`. |
+| `connected to the broker (Not authorized)` in the node 1 log, or `Connection Refused: not authorised` from `mosquitto_pub` | Wrong MQTT login. After editing `.env`, run `docker compose up -d` so that the broker and its clients all get the new passwords. |
+| `mosquitto_pub` succeeds but nothing arrives | The broker silently drops what a login may not do: publish as `turbine`, subscribe as `ingest`. |
+| `message ignored on ...` (node 1) or `entry rejected ...` (node 2) | The message is unusable and the log gives the reason. The [table above](#sample-mqtt-payloads) lists the cases. |
+| `Redis unavailable` or `service unavailable, retrying` | Redis or MongoDB is down. Messages wait, and the node resumes when the service is back. |
+| `pending` stays above 0 | Another consumer read messages and died. Node 2 takes over messages idle for more than 60 s, when it starts or recovers from an outage: `docker compose restart node2-store`. |
+| `(no result: is there data in MongoDB?)` | Nothing stored yet, or nothing in the `--since` / `--until` range. Simulated dates start on 2027-01-01, not today. |
+| A message you publish again does not change the count | It is a duplicate: one reading is kept per turbine and timestamp. |
+| Old readings disappear | They expire `RETENTION_DAYS` after reception. Set it to 0 to keep them forever. |
+| Integration tests are skipped | Redis or MongoDB is not reachable from `pytest`. Use `docker compose run --rm --build tests`. |
+| `Pool overlaps with other one on this address space` (high availability) | Another Docker network uses `10.213.47.0/24`. Change the subnet and the fixed addresses in `docker-compose.ha.yml`. |
+
+To start again from nothing, `docker compose down -v` deletes the containers **and all stored readings**.
 
 ## Design decisions
 

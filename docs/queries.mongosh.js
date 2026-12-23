@@ -34,6 +34,7 @@ const perDay = [
              day: { $dateToString: { format: "%Y-%m-%d", date: "$ts" } } },
       energy_kwh: { $sum: "$energy_kwh" },
       average: { $avg: "$energy_kwh" },
+      known: { $sum: { $cond: [{ $isNumber: "$energy_kwh" }, 1, 0] } },
       readings: { $sum: 1 } } },
   { $set: { estimated_kwh: { $multiply: [{ $ifNull: ["$average", 0] }, "$readings"] } } }
 ];
