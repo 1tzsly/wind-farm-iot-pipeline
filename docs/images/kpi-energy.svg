@@ -1,26 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="564" height="468" viewBox="0 0 564 468" font-family="Consolas, Menlo, 'DejaVu Sans Mono', monospace" font-size="14">
-<rect width="564" height="468" rx="10" fill="#0d1117"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="707" height="468" viewBox="0 0 707 468" font-family="Consolas, Menlo, 'DejaVu Sans Mono', monospace" font-size="14">
+<rect width="707" height="468" rx="10" fill="#0d1117"/>
 <circle cx="24" cy="20" r="6" fill="#ff5f56"/>
 <circle cx="44" cy="20" r="6" fill="#ffbd2e"/>
 <circle cx="64" cy="20" r="6" fill="#27c93f"/>
-<text x="282.0" y="25" fill="#8b949e" text-anchor="middle">KPI 3 and 4</text>
+<text x="353.5" y="25" fill="#8b949e" text-anchor="middle">KPI 3 and 4</text>
 <text x="24" y="66" fill="#79c0ff" textLength="436.8" xml:space="preserve">=== 3. Energy produced per turbine per day (kWh) ===</text>
-<text x="24" y="86" fill="#e6edf3" textLength="504.0" xml:space="preserve">turbine  day         measured  estimated  coverage  readings</text>
-<text x="24" y="106" fill="#e6edf3" textLength="504.0" xml:space="preserve">-------  ----------  --------  ---------  --------  --------</text>
-<text x="24" y="126" fill="#e6edf3" textLength="453.6" xml:space="preserve">T101     2027-01-01  5,612.61  5,986.78   94%       96</text>
-<text x="24" y="146" fill="#e6edf3" textLength="453.6" xml:space="preserve">T101     2027-01-02  6,452.51  7,120.01   91%       96</text>
-<text x="24" y="166" fill="#e6edf3" textLength="453.6" xml:space="preserve">T101     2027-01-03  6,041.41  6,987.65   86%       96</text>
-<text x="24" y="186" fill="#e6edf3" textLength="453.6" xml:space="preserve">T102     2027-01-01  3,333.47  3,950.78   84%       96</text>
-<text x="24" y="206" fill="#e6edf3" textLength="453.6" xml:space="preserve">T102     2027-01-02  8,178.90  9,347.31   88%       96</text>
-<text x="24" y="226" fill="#e6edf3" textLength="453.6" xml:space="preserve">T102     2027-01-03  3,829.18  4,225.30   91%       96</text>
-<text x="24" y="246" fill="#e6edf3" textLength="453.6" xml:space="preserve">T103     2027-01-01  4,039.29  4,671.95   86%       96</text>
-<text x="24" y="266" fill="#e6edf3" textLength="453.6" xml:space="preserve">T103     2027-01-02  3,205.24  3,496.63   92%       96</text>
-<text x="24" y="286" fill="#e6edf3" textLength="453.6" xml:space="preserve">T103     2027-01-03  2,400.22  2,589.00   93%       96</text>
+<text x="24" y="86" fill="#e6edf3" textLength="646.8" xml:space="preserve">turbine  day         measured  estimated  coverage  readings  capacity factor</text>
+<text x="24" y="106" fill="#e6edf3" textLength="646.8" xml:space="preserve">-------  ----------  --------  ---------  --------  --------  ---------------</text>
+<text x="24" y="126" fill="#e6edf3" textLength="537.6" xml:space="preserve">T101     2027-01-01  4,041.37  4,263.42   95%       96        9%</text>
+<text x="24" y="146" fill="#e6edf3" textLength="537.6" xml:space="preserve">T101     2027-01-02  2,299.93  2,597.57   89%       96        5%</text>
+<text x="24" y="166" fill="#e6edf3" textLength="546.0" xml:space="preserve">T101     2027-01-03  6,525.66  7,639.80   85%       96        16%</text>
+<text x="24" y="186" fill="#e6edf3" textLength="537.6" xml:space="preserve">T102     2027-01-01  1,845.73  1,885.00   98%       96        4%</text>
+<text x="24" y="206" fill="#e6edf3" textLength="537.6" xml:space="preserve">T102     2027-01-02  3,523.59  3,888.10   91%       96        8%</text>
+<text x="24" y="226" fill="#e6edf3" textLength="537.6" xml:space="preserve">T102     2027-01-03  3,028.64  3,341.95   91%       96        7%</text>
+<text x="24" y="246" fill="#e6edf3" textLength="546.0" xml:space="preserve">T103     2027-01-01  6,923.38  7,728.42   90%       96        16%</text>
+<text x="24" y="266" fill="#e6edf3" textLength="546.0" xml:space="preserve">T103     2027-01-02  4,762.46  5,137.04   93%       96        11%</text>
+<text x="24" y="286" fill="#e6edf3" textLength="537.6" xml:space="preserve">T103     2027-01-03  1,234.04  1,331.10   93%       96        3%</text>
 <text x="24" y="326" fill="#79c0ff" textLength="319.2" xml:space="preserve">=== 4. Total exported energy (kWh) ===</text>
 <text x="24" y="346" fill="#e6edf3" textLength="243.6" xml:space="preserve">turbine  measured   estimated</text>
 <text x="24" y="366" fill="#e6edf3" textLength="243.6" xml:space="preserve">-------  ---------  ---------</text>
-<text x="24" y="386" fill="#e6edf3" textLength="243.6" xml:space="preserve">T101     18,106.53  20,094.45</text>
-<text x="24" y="406" fill="#e6edf3" textLength="243.6" xml:space="preserve">T102     15,341.55  17,523.40</text>
-<text x="24" y="426" fill="#e6edf3" textLength="243.6" xml:space="preserve">T103     9,644.75   10,757.58</text>
-<text x="24" y="446" fill="#e6edf3" textLength="495.6" xml:space="preserve">FARM TOTAL: 43,092.83 kWh measured, 48,375.42 kWh estimated</text>
+<text x="24" y="386" fill="#e6edf3" textLength="243.6" xml:space="preserve">T101     12,866.96  14,500.79</text>
+<text x="24" y="406" fill="#e6edf3" textLength="235.2" xml:space="preserve">T102     8,397.96   9,115.05</text>
+<text x="24" y="426" fill="#e6edf3" textLength="243.6" xml:space="preserve">T103     12,919.88  14,196.56</text>
+<text x="24" y="446" fill="#e6edf3" textLength="495.6" xml:space="preserve">FARM TOTAL: 34,184.80 kWh measured, 37,812.40 kWh estimated</text>
 </svg>
